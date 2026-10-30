@@ -1,0 +1,64 @@
+name: agent-preflight
+
+x-backend: &backend
+  image: agent-preflight-backend:0.1.0
+  build: .
+  environment:
+    PREFLIGHT_DATABASE_URL: postgresql+psycopg://preflight:preflight@db:5432/preflight
+    PREFLIGHT_JOB_LEASE_SECONDS: ${PREFLIGHT_JOB_LEASE_SECONDS:-15}
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: preflight
+      POSTGRES_PASSWORD: preflight
+      POSTGRES_DB: preflight
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U preflight -d preflight"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 8
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "preflight.worker"]
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PREFLIGHT_WEB_PORT:-8080}:80"
+
+volumes:
+  data:

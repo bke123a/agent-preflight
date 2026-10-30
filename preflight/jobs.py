@@ -1,0 +1,272 @@
+import logging
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import UUID, uuid4
+
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from preflight.domain import (
+    ActionKind,
+    ActionStatus,
+    JobKind,
+    JobStatus,
+    Outcome,
+    Policy,
+    ReleaseStatus,
+    evaluate,
+)
+from preflight.models import Action, Job, Observation
+from preflight.releases import enqueue, lock_release, record, set_status
+from preflight.replay import Applied, Command, ReplayPublisher, RolloutChanged
+from preflight.scenarios import SCENARIOS, metrics, scenario_changes
+
+logger = logging.getLogger(__name__)
+MAX_ATTEMPTS = 4
+
+
+@dataclass(frozen=True)
+class Claim:
+    id: UUID
+    token: UUID
+    kind: JobKind
+
+
+def claim_job(db: Session, lease_seconds: int) -> Claim | None:
+    now = db.scalar(select(func.clock_timestamp()))
+    job = db.scalar(
+        select(Job)
+        .where(
+            or_(
+                and_(Job.status == JobStatus.QUEUED, Job.available_at <= now),
+                and_(Job.status == JobStatus.RUNNING, Job.lease_until <= now),
+            )
+        )
+        .order_by(Job.available_at, Job.created_at, Job.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    if job is None:
+        return None
+    job.status = JobStatus.RUNNING
+    job.attempts += 1
+    job.lease_token = uuid4()
+    job.lease_until = now + timedelta(seconds=lease_seconds)
+    return Claim(job.id, job.lease_token, JobKind(job.kind))
+
+
+def owned_job(db: Session, claim: Claim) -> Job | None:
+    return db.scalar(
+        select(Job)
+        .where(
+            Job.id == claim.id,
+            Job.status == JobStatus.RUNNING,
+            Job.lease_token == claim.token,
+            Job.lease_until > func.clock_timestamp(),
+        )
+        .with_for_update()
+    )
+
+
+def finish_job(job: Job, status: JobStatus = JobStatus.SUCCEEDED) -> None:
+    job.status = status
+    job.lease_token = None
+    job.lease_until = None
+
+
+class Worker:
+    def __init__(self, sessions: sessionmaker[Session], lease_seconds: int) -> None:
+        self.sessions = sessions
+        self.publisher = ReplayPublisher(sessions)
+        self.lease_seconds = lease_seconds
+
+    def claim(self) -> Claim | None:
+        with self.sessions.begin() as db:
+            return claim_job(db, self.lease_seconds)
+
+    def run_once(self) -> bool:
+        claim = self.claim()
+        if claim is None:
+            return False
+        self.process(claim)
+        return True
+
+    def process(self, claim: Claim) -> None:
+        try:
+            if claim.kind == JobKind.ASSESS:
+                self.assess(claim)
+            else:
+                prepared = self.prepare_execution(claim)
+                if prepared is None:
+                    return
+                command, may_apply = prepared
+                receipt = self.publisher.receipt(command)
+                if receipt is None and may_apply:
+                    receipt = self.publisher.apply(command)
+                if receipt is None:
+                    self.fail(claim, "发布动作超过重试上限，等待人工核实。", retryable=False)
+                else:
+                    self.confirm(claim, receipt)
+        except RolloutChanged:
+            self.fail(claim, "目标发布版本或阶段已变化，动作需要人工核实。", retryable=False)
+        except Exception:
+            logger.exception("Background job failed", extra={"job_id": str(claim.id)})
+            self.fail(claim, "后台任务暂时无法完成。")
+
+    def assess(self, claim: Claim) -> None:
+        with self.sessions.begin() as db:
+            job = owned_job(db, claim)
+            if job is None:
+                return
+            release = lock_release(db, job.release_id)
+            if (release.generation, release.weight, release.status) != (
+                job.generation,
+                job.weight,
+                ReleaseStatus.ANALYZING,
+            ):
+                finish_job(job)
+                return
+            if job.attempts > MAX_ATTEMPTS:
+                finish_job(job, JobStatus.FAILED)
+                set_status(db, release, ReleaseStatus.NEEDS_REVIEW)
+                record(db, release, "job_failed", "指标评估达到重试上限，请人工核实。")
+                return
+
+            scenario = SCENARIOS[release.scenario]
+            policy = Policy.model_validate(release.policy)
+            decision = evaluate(policy, scenario.stable, scenario.canary)
+            observation = Observation(
+                release_id=release.id,
+                weight=release.weight,
+                generation=release.generation,
+                outcome=decision.outcome,
+                reason=decision.reason,
+                checks=decision.checks,
+                telemetry=metrics(scenario, policy.window_minutes),
+                changes=scenario_changes(scenario),
+            )
+            db.add(observation)
+            db.flush()
+            record(
+                db,
+                release,
+                "assessment_finished",
+                decision.reason,
+                outcome=decision.outcome,
+                weight=release.weight,
+                observation_id=str(observation.id),
+            )
+
+            if decision.outcome == Outcome.INSUFFICIENT:
+                set_status(db, release, ReleaseStatus.PAUSED)
+            else:
+                requires_approval = decision.outcome == Outcome.REGRESSION
+                action = Action(
+                    release_id=release.id,
+                    observation_id=observation.id,
+                    kind=ActionKind.ABORT if requires_approval else ActionKind.PROMOTE,
+                    status=ActionStatus.PENDING if requires_approval else ActionStatus.QUEUED,
+                    revision=release.canary_revision,
+                    expected_generation=release.generation,
+                    expected_weight=release.weight,
+                )
+                db.add(action)
+                db.flush()
+                if requires_approval:
+                    set_status(db, release, ReleaseStatus.APPROVAL)
+                    record(db, release, "approval_requested", "已暂停继续放量，等待负责人审批。")
+                else:
+                    set_status(db, release, ReleaseStatus.EXECUTING)
+                    enqueue(db, release, JobKind.EXECUTE, action)
+                    record(db, release, "policy_approved", "发布策略批准推进一个灰度阶段。")
+            finish_job(job)
+
+    def prepare_execution(self, claim: Claim) -> tuple[Command, bool] | None:
+        with self.sessions.begin() as db:
+            job = owned_job(db, claim)
+            if job is None:
+                return None
+            release = lock_release(db, job.release_id)
+            action = db.get(Action, job.action_id)
+            if action is None:
+                finish_job(job, JobStatus.FAILED)
+                set_status(db, release, ReleaseStatus.NEEDS_REVIEW)
+                record(db, release, "job_failed", "发布任务找不到关联动作。")
+                return None
+            if (release.canary_revision, release.generation, release.weight, release.status) != (
+                action.revision,
+                action.expected_generation,
+                action.expected_weight,
+                ReleaseStatus.EXECUTING,
+            ):
+                finish_job(job, JobStatus.FAILED)
+                action.status = ActionStatus.NEEDS_REVIEW
+                record(db, release, "job_failed", "控制面版本或阶段已变化，停止自动重试。")
+                return None
+            if action.status == ActionStatus.QUEUED:
+                action.status = ActionStatus.RUNNING
+                record(
+                    db,
+                    release,
+                    "action_started",
+                    "执行器已领取发布动作。",
+                    action_id=str(action.id),
+                )
+            command = Command(
+                action.id,
+                release.id,
+                ActionKind(action.kind),
+                action.revision,
+                action.expected_generation,
+                action.expected_weight,
+            )
+            return command, job.attempts <= MAX_ATTEMPTS
+
+    def confirm(self, claim: Claim, receipt: Applied) -> None:
+        with self.sessions.begin() as db:
+            job = owned_job(db, claim)
+            if job is None:
+                return
+            release = lock_release(db, job.release_id)
+            action = db.get_one(Action, job.action_id)
+            release.weight = receipt.weight
+            release.generation = receipt.generation
+            action.status = ActionStatus.SUCCEEDED
+            finish_job(job)
+            if receipt.weight == 0:
+                set_status(db, release, ReleaseStatus.ABORTED)
+                message = "灰度已中止，流量已回到稳定版。"
+            elif receipt.weight == 100:
+                set_status(db, release, ReleaseStatus.PROMOTED)
+                message = "新版已接收全部流量。"
+            else:
+                set_status(db, release, ReleaseStatus.ANALYZING)
+                message = f"灰度已推进到 {receipt.weight}%，开始下一阶段评估。"
+                enqueue(db, release, JobKind.ASSESS)
+            record(
+                db,
+                release,
+                "action_confirmed",
+                message,
+                action_id=str(action.id),
+                weight=receipt.weight,
+                attempt=job.attempts,
+            )
+
+    def fail(self, claim: Claim, reason: str, *, retryable: bool = True) -> None:
+        with self.sessions.begin() as db:
+            job = owned_job(db, claim)
+            if job is None:
+                return
+            release = lock_release(db, job.release_id)
+            if retryable and job.attempts < MAX_ATTEMPTS:
+                finish_job(job, JobStatus.QUEUED)
+                now = db.scalar(select(func.clock_timestamp()))
+                job.available_at = now + timedelta(seconds=2**job.attempts)
+                record(db, release, "job_retry", reason, attempt=job.attempts)
+                return
+            finish_job(job, JobStatus.FAILED)
+            set_status(db, release, ReleaseStatus.NEEDS_REVIEW)
+            if job.action_id:
+                db.get_one(Action, job.action_id).status = ActionStatus.NEEDS_REVIEW
+            record(db, release, "job_failed", reason, attempt=job.attempts)

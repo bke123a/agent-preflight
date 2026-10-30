@@ -1,0 +1,31 @@
+import { expect, test } from "@playwright/test";
+
+test("approves a regression and reaches the confirmed sandbox result", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "回放场景" }).click();
+  await page.getByRole("radio", { name: /支付超时回归/ }).check();
+  await page.getByRole("button", { name: "开始回放" }).click();
+  await expect(page.getByRole("heading", { name: "checkout-api" })).toBeVisible();
+  await expect(page.getByRole("img", { name: /错误率趋势/ })).toBeVisible();
+  await page.getByRole("button", { name: "批准中止" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: /审批备注/ }).fill("核对支付超时和变更记录");
+  await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  await expect(page.getByText("灰度已中止，流量已回到稳定版。")).toBeVisible({ timeout: 10_000 });
+
+  await page.getByRole("button", { name: "审计记录" }).click();
+  await expect(page.getByRole("button", { name: /灰度已中止，流量已回到稳定版/ }).first()).toBeVisible();
+});
+
+test("keeps a sparse canary paused and reloads its timeline", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "回放场景" }).click();
+  await page.getByRole("radio", { name: /库存同步样本不足/ }).check();
+  await page.getByRole("button", { name: "开始回放" }).click();
+  await expect(page.getByRole("heading", { name: "inventory-sync" })).toBeVisible();
+  await page.getByRole("button", { name: "重新采样" }).click();
+  await expect(page.getByText("值班人员请求重新采样。")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "维持当前灰度" })).toBeVisible();
+  expect(await page.locator("body").evaluate((body) => body.scrollWidth)).toBeLessThanOrEqual(390);
+});
