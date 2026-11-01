@@ -5,10 +5,11 @@ from preflight.config import Settings
 from preflight.models import Base
 
 LANGGRAPH_TABLES = {"checkpoints", "checkpoint_migrations", "checkpoint_blobs", "checkpoint_writes"}
+KNOWLEDGE_TABLES = {"incident_documents", "incident_sections"}
 
 
 def include_name(name, type_, _parent_names) -> bool:
-    return type_ != "table" or name not in LANGGRAPH_TABLES
+    return type_ != "table" or name not in LANGGRAPH_TABLES | KNOWLEDGE_TABLES
 
 
 def run() -> None:

@@ -16,6 +16,7 @@ class ServiceTarget:
     stable_service: str
     container: str
     repository: str
+    dependencies: tuple[str, ...] = ()
 
     @property
     def rollout(self) -> Resource:

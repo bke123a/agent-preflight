@@ -1,154 +1,204 @@
-import hashlib
-import re
-from dataclasses import dataclass
+from datetime import UTC, datetime
+from importlib.resources import files
 
 from sqlalchemy import text
 
-DIMENSIONS = 128
-
-
-@dataclass(frozen=True)
-class Incident:
-    source: str
-    service: str
-    title: str
-    signals: tuple[str, ...]
-    evidence: str
-    probe: str
-
-
-EXAMPLES = (
-    Incident(
-        "checkout-client-timeout",
-        "checkout-api",
-        "支付客户端等待时间过短",
-        ("canary_errors", "payment_timeout"),
-        "历史演练中，新版 504 增多，旧版在同一时间段保持正常。",
-        "按版本查看失败请求，验证耗时是否聚集在新的客户端超时点附近。",
-    ),
-    Incident(
-        "checkout-provider-latency",
-        "checkout-api",
-        "共享支付渠道延迟升高",
-        ("canary_errors", "canary_latency", "shared_dependency"),
-        "历史演练中，共用支付渠道的新旧版本都变慢，超时更短的版本先失败。",
-        "按支付渠道比较同一窗口的新旧版本延迟，核对旧版是否也受影响。",
-    ),
-    Incident(
-        "checkout-cold-cache",
-        "checkout-api",
-        "新版缓存尚未预热",
-        ("canary_latency",),
-        "历史演练中，新版延迟上升，随缓存命中率恢复而下降。",
-        "对照新旧版缓存命中率和延迟趋势，检查升高是否持续。",
-    ),
-    Incident(
-        "catalog-dependency-latency",
-        "catalog-api",
-        "商品依赖服务延迟升高",
-        ("canary_latency", "shared_dependency"),
-        "历史演练中，上游依赖出现延迟，多个业务版本在同一窗口退化。",
-        "在同一观察窗口对比关键依赖的耗时和错误率。",
-    ),
+from preflight.investigation.documents import IncidentDocument, parse_document
+from preflight.investigation.search import (
+    CANDIDATE_LIMIT,
+    DIMENSIONS,
+    LEXICAL,
+    VECTOR,
+    SearchMode,
+    fuse,
+    tokens,
+    vector,
 )
 
+DOCUMENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS incident_documents (
+    source text NOT NULL,
+    version text NOT NULL,
+    service text NOT NULL,
+    title text NOT NULL,
+    available_at timestamptz NOT NULL,
+    expires_at timestamptz,
+    dependencies text[] NOT NULL,
+    markdown text NOT NULL,
+    digest text NOT NULL,
+    PRIMARY KEY (source, version)
+)
+"""
 
-def vector(terms: str) -> str:
-    values = [0] * DIMENSIONS
-    for token in re.findall(r"[a-z0-9_]+", terms.lower()):
-        code = hashlib.blake2b(token.encode(), digest_size=8).digest()
-        index = int.from_bytes(code, "big") % DIMENSIONS
-        values[index] += 1
-    return "[" + ",".join(map(str, values)) + "]"
+SECTION_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS incident_sections (
+    source text NOT NULL,
+    version text NOT NULL,
+    kind text NOT NULL,
+    start_line integer NOT NULL,
+    end_line integer NOT NULL,
+    body text NOT NULL,
+    terms tsvector NOT NULL,
+    embedding vector({DIMENSIONS}) NOT NULL,
+    PRIMARY KEY (source, version, kind),
+    FOREIGN KEY (source, version) REFERENCES incident_documents(source, version)
+)
+"""
+
+
+class RevisionConflict(ValueError):
+    pass
 
 
 class IncidentMemory:
     def __init__(self, sessions) -> None:
         self.sessions = sessions
 
-    def setup(self) -> None:
+    def setup(self, *, seed: bool = True) -> None:
         with self.sessions.begin() as db:
             db.execute(text("SELECT pg_advisory_xact_lock(43290718)"))
             db.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            db.execute(text(DOCUMENT_SCHEMA))
+            db.execute(text(SECTION_SCHEMA))
             db.execute(
-                text(f"""
-                CREATE TABLE IF NOT EXISTS preflight_incidents (
-                    source text PRIMARY KEY, service text NOT NULL, title text NOT NULL,
-                    body text NOT NULL, probe text NOT NULL, terms tsvector NOT NULL,
-                    embedding vector({DIMENSIONS}) NOT NULL, version text NOT NULL
-                )
+                text("""
+                CREATE INDEX IF NOT EXISTS ix_incident_section_terms
+                ON incident_sections USING gin(terms)
             """)
             )
             db.execute(
                 text("""
-                CREATE INDEX IF NOT EXISTS ix_preflight_incident_search
-                ON preflight_incidents USING gin(terms)
+                CREATE INDEX IF NOT EXISTS ix_incident_document_cutoff
+                ON incident_documents (source, available_at DESC, version DESC)
             """)
             )
-            for row in EXAMPLES:
-                terms = " ".join((row.service.replace("-", "_"), *row.signals))
-                db.execute(
-                    text("""
-                    INSERT INTO preflight_incidents
-                      (source, service, title, body, probe, terms, embedding, version)
-                    VALUES
-                      (:source, :service, :title, :body, :probe,
-                       to_tsvector('simple', :terms), CAST(:embedding AS vector), '1')
-                    ON CONFLICT (source) DO UPDATE SET
-                        title = EXCLUDED.title, body = EXCLUDED.body, probe = EXCLUDED.probe,
-                        terms = EXCLUDED.terms, embedding = EXCLUDED.embedding,
-                        version = EXCLUDED.version, service = EXCLUDED.service
-                """),
-                    {
-                        "source": row.source,
-                        "service": row.service,
-                        "title": row.title,
-                        "body": row.evidence,
-                        "probe": row.probe,
-                        "terms": terms,
-                        "embedding": vector(terms),
-                    },
-                )
+        if seed:
+            corpus = files("preflight.investigation").joinpath("corpus")
+            self.import_documents(
+                [
+                    parse_document(path.read_text(encoding="utf-8"))
+                    for path in sorted(corpus.iterdir(), key=lambda entry: entry.name)
+                    if path.name.endswith(".md")
+                ]
+            )
 
-    def find(self, service: str, signals: list[str]) -> list[dict]:
-        if not signals:
-            return []
-        keyword_query = " | ".join(dict.fromkeys(signals))
-        with self.sessions() as db:
-            return [
-                dict(row)
-                for row in db.execute(
+    def import_documents(self, documents: list[IncidentDocument]) -> int:
+        inserted = 0
+        with self.sessions.begin() as db:
+            for doc in sorted(
+                documents, key=lambda doc: (doc.metadata.source, doc.metadata.version)
+            ):
+                meta = doc.metadata.model_dump(exclude={"signals"})
+                params = {**meta, "markdown": doc.markdown, "digest": doc.digest}
+                stored = db.execute(
                     text("""
-                WITH keyword AS (
-                    SELECT source, row_number() OVER (
-                        ORDER BY ts_rank(terms, to_tsquery('simple', :keywords)) DESC, source
-                    ) AS rank
-                    FROM preflight_incidents WHERE terms @@ to_tsquery('simple', :keywords)
-                    ORDER BY rank LIMIT 8
-                ), vector_matches AS (
-                    SELECT source, row_number() OVER (
-                        ORDER BY embedding <=> CAST(:embedding AS vector), source
-                    ) AS rank
-                    FROM preflight_incidents WHERE embedding <=> CAST(:embedding AS vector) < 0.8
-                    ORDER BY rank LIMIT 8
-                )
-                SELECT incident.source, incident.title, incident.body, incident.probe,
-                       incident.version
-                FROM preflight_incidents incident
-                LEFT JOIN keyword USING (source)
-                LEFT JOIN vector_matches USING (source)
-                WHERE keyword.rank IS NOT NULL OR vector_matches.rank IS NOT NULL
-                ORDER BY
-                    COALESCE(1.0 / (60 + keyword.rank), 0)
-                      + COALESCE(1.0 / (60 + vector_matches.rank), 0)
-                      + CASE WHEN incident.service = :service THEN 0.005 ELSE 0 END DESC,
-                    incident.source
-                LIMIT 3
+                    INSERT INTO incident_documents
+                        (source, version, service, title, available_at, expires_at,
+                         dependencies, markdown, digest)
+                    VALUES
+                        (:source, :version, :service, :title, :available_at, :expires_at,
+                         :dependencies, :markdown, :digest)
+                    ON CONFLICT (source, version) DO NOTHING
+                    RETURNING source
+                """),
+                    params,
+                ).scalar()
+                if stored is None:
+                    digest = db.execute(
+                        text("""
+                        SELECT digest FROM incident_documents
+                        WHERE source = :source AND version = :version
+                    """),
+                        meta,
+                    ).scalar_one()
+                    if digest != doc.digest:
+                        raise RevisionConflict(
+                            f"{doc.metadata.source}@{doc.metadata.version} already exists "
+                            "with different content. Import a new version."
+                        )
+                    continue
+
+                for section in doc.sections:
+                    terms = [
+                        *doc.metadata.signals,
+                        *tokens(f"{doc.metadata.title} {section.body}"),
+                    ]
+                    db.execute(
+                        text("""
+                        INSERT INTO incident_sections
+                            (source, version, kind, start_line, end_line, body, terms, embedding)
+                        VALUES
+                            (:source, :version, :kind, :start_line, :end_line, :body,
+                             to_tsvector('simple', :terms), CAST(:embedding AS vector))
+                    """),
+                        {
+                            "source": doc.metadata.source,
+                            "version": doc.metadata.version,
+                            "kind": section.kind,
+                            "start_line": section.start_line,
+                            "end_line": section.end_line,
+                            "body": section.body,
+                            "terms": " ".join(terms),
+                            "embedding": vector(terms),
+                        },
+                    )
+                inserted += 1
+        return inserted
+
+    def get(self, source: str, version: str) -> str | None:
+        with self.sessions() as db:
+            return db.execute(
+                text("""
+                 SELECT markdown FROM incident_documents
+                 WHERE source = :source AND version = :version
             """),
-                    {
-                        "service": service,
-                        "keywords": keyword_query,
-                        "embedding": vector(" ".join([service.replace("-", "_"), *signals])),
-                    },
-                ).mappings()
+                {"source": source, "version": version},
+            ).scalar_one_or_none()
+
+    def find(
+        self,
+        service: str,
+        signals: list[str],
+        *,
+        as_of: datetime | None = None,
+        dependencies: list[str] | None = None,
+        query: str = "",
+        mode: SearchMode = "hybrid",
+        top_k: int = 3,
+    ) -> list[dict]:
+        if mode not in {"lexical", "vector", "hybrid"} or not 1 <= top_k <= 10:
+            raise ValueError("Unsupported retrieval configuration")
+        if as_of is not None and as_of.utcoffset() is None:
+            raise ValueError("Search cutoff must include a timezone")
+        terms = list(dict.fromkeys(tokens(" ".join(signals) + " " + query)))[:64]
+        if not terms:
+            return []
+        params = {
+            "service": service,
+            "as_of": as_of or datetime.now(UTC),
+            "dependencies": dependencies or [],
+            "keywords": " | ".join(terms),
+            "embedding": vector(terms),
+            "limit": CANDIDATE_LIMIT,
+        }
+        statements = {
+            "lexical": (LEXICAL,),
+            "vector": (VECTOR,),
+            "hybrid": (LEXICAL, VECTOR),
+        }[mode]
+        with self.sessions() as db:
+            db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            groups = [
+                [dict(row) for row in db.execute(statement, params).mappings()]
+                for statement in statements
             ]
+            selected = fuse(groups, service, top_k)
+            for hit in selected:
+                hit["probe"] = db.execute(
+                    text("""
+                    SELECT body FROM incident_sections
+                    WHERE source = :source AND version = :version AND kind = 'verification'
+                """),
+                    hit,
+                ).scalar_one()
+        return selected

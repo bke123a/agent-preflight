@@ -17,6 +17,7 @@ class InvestigationRequest(BaseModel):
     changes: list[dict]
     git_comparison: dict | None = None
     signals: list[Signal] = Field(default_factory=list, max_length=6)
+    dependencies: list[str] = Field(default_factory=list, max_length=12)
     task: Literal["collect", "check_cohorts"] = "collect"
 
 

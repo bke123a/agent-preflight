@@ -1,0 +1,25 @@
+- name: Checkout timeout after configuration change
+  service: checkout-api
+  as_of: 2026-11-30T21:00:00+08:00
+  signals: [canary_errors, payment_timeout]
+  query: 新版支付超时 504
+  expected: [checkout-client-timeout@1]
+- name: Shared payment gateway
+  service: checkout-api
+  as_of: 2026-11-30T21:00:00+08:00
+  signals: [canary_latency, shared_dependency]
+  dependencies: [payment-provider]
+  query: 支付渠道处理时间
+  expected: [checkout-provider-latency@1]
+- name: Cold cache
+  service: checkout-api
+  as_of: 2026-11-30T21:00:00+08:00
+  signals: [canary_latency]
+  query: 新版缓存尚未预热 缓存命中率
+  expected: [checkout-cold-cache@1]
+- name: Catalog dependency
+  service: catalog-api
+  as_of: 2026-11-30T21:00:00+08:00
+  signals: [canary_latency, shared_dependency]
+  query: 上游商品依赖
+  expected: [catalog-dependency-latency@1]

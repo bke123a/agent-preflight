@@ -1,0 +1,83 @@
+import os
+from datetime import UTC, datetime
+from importlib.resources import files
+from uuid import uuid4
+
+import pytest
+from sqlalchemy.engine import make_url
+
+from preflight.database import connect
+from preflight.investigation.documents import parse_document
+from preflight.investigation.memory import IncidentMemory, RevisionConflict
+
+
+def example():
+    return (
+        files("preflight.investigation")
+        .joinpath("corpus", "checkout-client-timeout.md")
+        .read_text(encoding="utf-8")
+    )
+
+
+def test_markdown_references_original_lines_and_normalizes_newlines():
+    source = example()
+    report = parse_document(source.replace("\n", "\r\n"))
+    assert report.digest == parse_document(source).digest
+    for section in report.sections:
+        assert (
+            "\n".join(source.splitlines()[section.start_line - 1 : section.end_line])
+            == section.body
+        )
+    with pytest.raises(ValueError, match="expires_at"):
+        parse_document(
+            source.replace(
+                "signals:",
+                "expires_at: 2025-01-01T00:00:00Z\nsignals:",
+            )
+        )
+
+
+@pytest.fixture
+def memory():
+    url = os.getenv("PREFLIGHT_KNOWLEDGE_TEST_URL")
+    if not url:
+        pytest.skip("Set PREFLIGHT_KNOWLEDGE_TEST_URL for pgvector integration tests")
+    if not (make_url(url).database or "").endswith("_test"):
+        raise ValueError("Use an isolated database ending in _test")
+    sessions = connect(url)
+    store = IncidentMemory(sessions)
+    store.setup(seed=False)
+    yield store
+    sessions.kw["bind"].dispose()
+
+
+def test_versioned_retrieval_obeys_availability_scope_and_expiry(memory):
+    source = f"checkout-{uuid4().hex}"
+    service = f"service-{uuid4().hex}"
+    text = example().replace("checkout-client-timeout", source).replace("checkout-api", service)
+    original = parse_document(text)
+    corrected = parse_document(
+        text.replace('version: "1"', 'version: "2"').replace(
+            "2026-01-01T00:00:00Z",
+            "2026-02-01T00:00:00Z\nexpires_at: 2026-04-01T00:00:00Z",
+        )
+    )
+    assert memory.import_documents([original, corrected]) == 2
+    assert memory.import_documents([original]) == 0
+    with pytest.raises(RevisionConflict):
+        memory.import_documents([parse_document(text.replace("新版", "灰度版"))])
+    assert memory.get(source, "1") == original.markdown
+
+    signals = ["canary_errors", "payment_timeout"]
+    for mode in ("lexical", "vector", "hybrid"):
+        early = memory.find(service, signals, as_of=datetime(2026, 1, 10, tzinfo=UTC), mode=mode)
+        assert [(hit["source"], hit["version"]) for hit in early] == [(source, "1")]
+        assert early[0]["probe"]
+    as_of = datetime(2026, 3, 1, tzinfo=UTC)
+    assert memory.find(service, signals, as_of=as_of)[0]["version"] == "2"
+    assert not memory.find("unrelated-service", signals, as_of=as_of)
+    shared = memory.find(
+        "unrelated-service", signals, as_of=as_of, dependencies=["payment-provider"]
+    )
+    assert any(hit["source"] == source for hit in shared)
+    assert not memory.find(service, signals, as_of=datetime(2026, 4, 1, tzinfo=UTC))
