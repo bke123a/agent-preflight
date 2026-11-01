@@ -25,7 +25,7 @@ const navigation = [
 const filters = [
   ["all", "全部"], ["active", "进行中"], ["finished", "已结束"],
 ] as const;
-const terminal = (release: Release) => release.status === "aborted" || release.status === "promoted";
+const terminal = (release: Release) => ["aborted", "promoted", "superseded"].includes(release.status);
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "请求未完成，请重试。";
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -54,7 +54,8 @@ function ApprovalDialog({
     <Modal title={approving ? "批准中止灰度" : "维持当前灰度"} onClose={onClose}>
       <form onSubmit={(event) => { event.preventDefault(); mutation.mutate(); }}>
         <p className="muted">{release.service} · {release.weight}% 灰度 · 证据 {release.observation?.id.slice(0, 8)}</p>
-        <p>{approving ? "批准后，沙箱流量将回到稳定版。" : "流量将维持在当前阶段，可以稍后重新采样。"}</p>
+        <p>{approving ? (release.source === "kubernetes" ? "批准后，Argo 将中止灰度并恢复稳定版流量。" :
+          "批准后，沙箱流量将回到稳定版。") : "流量将维持在当前阶段，可以稍后重新采样。"}</p>
         <label className="note-label">审批备注（可选）
           <textarea value={note} maxLength={500} onChange={(event) => setNote(event.target.value)} rows={3} />
         </label>
@@ -107,6 +108,8 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [replayOpen, setReplayOpen] = useState(false);
   const [approval, setApproval] = useState<{ release: ReleaseRecord; decision: Decision } | null>(null);
+  const health = useQuery({ queryKey: ["health"], queryFn: api.health });
+  const live = health.data?.mode === "kubernetes";
   const recent = useQuery({ queryKey: ["releases"], queryFn: () => api.releases(), refetchInterval: 2500 });
   const inbox = useQuery({ queryKey: ["inbox"], queryFn: () => api.releases("approval"), refetchInterval: 2500 });
   const audit = useQuery({ queryKey: ["audit"], queryFn: api.audit, enabled: view === "audit", refetchInterval: 2500 });
@@ -151,7 +154,8 @@ export function App() {
         </div>
         <div className="sidebar-footer">
           <div className="sandbox-icon"><FlaskConical size={17} /></div>
-          <div><strong>本地沙箱</strong><small>回放模式 · v0.1</small></div>
+          <div><strong>{live ? "本地 Kubernetes" : "本地沙箱"}</strong>
+            <small>{live ? "集群模式 · v0.2" : "回放模式"}</small></div>
         </div>
       </aside>
 
@@ -168,7 +172,8 @@ export function App() {
         <div className="workspace">
           <div className="page-title">
             <div><h1>{currentView.label}</h1><p>{currentView.description}</p></div>
-            <button className="button primary" onClick={() => setReplayOpen(true)}><Play size={15} />回放场景</button>
+            {health.data?.mode === "replay" &&
+              <button className="button primary" onClick={() => setReplayOpen(true)}><Play size={15} />回放场景</button>}
           </div>
 
           {view === "audit" ? (
@@ -215,7 +220,7 @@ export function App() {
               </section>
               {detail.isError && !detail.data ?
                 <section className="panel empty" role="alert"><CircleAlert size={23} />{errorMessage(detail.error)}</section> :
-                detail.data ? <ReleaseDetail release={detail.data}
+                detail.data ? <ReleaseDetail key={detail.data.id} release={detail.data}
                   onDecision={(decision) => setApproval({ release: detail.data, decision })}
                   onReassess={() => resample.mutate(detail.data.id)}
                   reassessing={resample.isPending}

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from sqlalchemy import select
@@ -17,12 +17,14 @@ class Command:
     revision: str
     generation: int
     weight: int
+    binding: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class Applied:
     generation: int
     weight: int
+    binding: dict = field(default_factory=dict)
 
 
 class RolloutChanged(Exception):

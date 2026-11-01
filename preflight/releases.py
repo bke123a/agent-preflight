@@ -1,3 +1,4 @@
+from datetime import timedelta
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -5,7 +6,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preflight.domain import ActionStatus, JobKind, JobStatus, Policy, ReleaseStatus
-from preflight.models import Action, Bootstrap, Event, Job, Observation, Release, ReplayRollout
+from preflight.models import Action, Bootstrap, Event, Job, Release, ReplayRollout
 from preflight.scenarios import SCENARIOS, STAGE_WEIGHTS, Scenario
 
 
@@ -23,7 +24,14 @@ def record(
     db.add(Event(release_id=release.id, kind=kind, message=message, actor=actor, details=details))
 
 
-def enqueue(db: Session, release: Release, kind: JobKind, action: Action | None = None) -> None:
+def enqueue(
+    db: Session,
+    release: Release,
+    kind: JobKind,
+    action: Action | None = None,
+    *,
+    delay: timedelta = timedelta(),
+) -> None:
     db.add(
         Job(
             release_id=release.id,
@@ -32,6 +40,7 @@ def enqueue(db: Session, release: Release, kind: JobKind, action: Action | None 
             status=JobStatus.QUEUED,
             weight=release.weight,
             generation=release.generation,
+            available_at=func.clock_timestamp() + delay,
         )
     )
 
@@ -91,15 +100,6 @@ def lock_release(db: Session, release_id: UUID) -> Release:
     return release
 
 
-def latest_observation(db: Session, release_id: UUID) -> Observation | None:
-    return db.scalar(
-        select(Observation)
-        .where(Observation.release_id == release_id)
-        .order_by(Observation.created_at.desc(), Observation.id.desc())
-        .limit(1)
-    )
-
-
 def decide_action(
     db: Session,
     release_id: UUID,
@@ -108,6 +108,7 @@ def decide_action(
     decision: str,
     actor: str,
     note: str,
+    validate_target=None,
 ) -> Action:
     release = lock_release(db, release_id)
     action = db.get(Action, action_id)
@@ -127,6 +128,8 @@ def decide_action(
         or release.canary_revision != action.revision
     ):
         raise Conflict("发布阶段或版本已变化，请刷新审批。")
+    if release.target and validate_target:
+        validate_target(release, action)
 
     action.decision = decision
     action.decided_by = actor

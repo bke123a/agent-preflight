@@ -4,6 +4,27 @@ Agent Preflight 是面向值班人员的灰度发布工作台。它把新旧版�
 
 ![Agent Preflight 工作台](docs/workspace.png)
 
+## v0.2 · Kubernetes 真实灰度
+
+结账示例在本地 kind 集群运行。Argo Rollouts 管理 10% 和 50% 灰度，Istio 分配测试请求，`monitoring` 命名空间中的 Prometheus 按 ReplicaSet 分组采集错误率、请求量和 P95 延迟。工作台自动发现暂停的发布，保留每个阶段的证据和审批记录。样本不足或指标不可用时，发布保持暂停。异常版获得审批后由 Argo 中止，审批过期时接口返回 HTTP 409。
+
+在 Docker Desktop 已启动且 `kind`、`kubectl`、`istioctl` 和 `curl` 可用的环境中执行以下命令。部署脚本针对本地 Linux AMD64 容器，使用 Kubernetes 1.32.2、Argo Rollouts 1.8.3 和 Istio 1.25.5。
+
+```bash
+python scripts/kind_demo.py up
+python scripts/kind_demo.py publish v2-bad
+```
+
+打开 [集群工作台](http://127.0.0.1:8082)，等待第一份指标快照约 35 秒，再批准中止。该环境使用两个 API 副本、两个 Worker 副本和单实例 PostgreSQL。镜像构建参数决定示例新版是否出现支付超时，错误率来自实际发送的 HTTP 请求。
+
+如需一键验证整条链路，在集群没有待审批发布时执行以下命令。它会触发三次测试发布并自动批准第一次中止。
+
+```bash
+python scripts/kind_demo.py smoke
+```
+
+验证脚本分开检查 Argo 与 Istio 的路由配置和客户端实际收到的版本，允许 Envoy 分发路由所需的短暂时间。可用的 Git 提交注解会生成 GitHub 比较链接，示例中的超时设置来自镜像构建参数。
+
 ## v0.1 · 本地回放
 
 | 场景 | 工作台中的结果 |
@@ -12,7 +33,7 @@ Agent Preflight 是面向值班人员的灰度发布工作台。它把新旧版�
 | 商品目录服务正常 | 在 10% 和 50% 两个阶段分别评估，策略通过后推进到 100%。 |
 | 库存同步请求过少 | 保持当前流量。重新采样会生成一份新的证据快照。 |
 
-当前版本使用固定的指标和变更记录、真实 PostgreSQL 以及独立的沙箱执行事务。本地审批使用固定的沙箱角色。真实 Argo 接入、多 Agent、RAG 和数据库主备切换分别由后续里程碑覆盖，详见 [PRD](PRD.md)。
+回放模式使用固定的指标和变更记录、真实 PostgreSQL 以及独立的沙箱执行事务。回放和本地集群均使用固定的演示审批身份。多 Agent、RAG、数据库主备切换属于后续里程碑，详见 [PRD](PRD.md)。
 
 ## 快速启动
 

@@ -14,6 +14,7 @@ class DatabaseView(BaseModel):
 class ReleaseItem(DatabaseView):
     id: UUID
     scenario: str
+    source: Literal["replay", "kubernetes"]
     service: str
     environment: str
     stable_revision: str
@@ -63,6 +64,7 @@ class ActionView(DatabaseView):
 class ReleaseDetail(ReleaseItem):
     policy: Policy
     observation: ObservationView | None
+    observations: list[ObservationView]
     action: ActionView | None
     events: list[EventView]
 

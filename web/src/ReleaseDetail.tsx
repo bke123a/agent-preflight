@@ -2,7 +2,7 @@ import {
   Activity, ArrowDownRight, ArrowUpRight, Check, CircleAlert, Clock3, CodeXml, FileText,
   GitCommitHorizontal, GitPullRequest, Layers, ListChecks, RefreshCw, ShieldAlert, ShieldCheck,
 } from "lucide-react";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { AuditEvent, Decision, Observation, ReleaseDetail as ReleaseRecord } from "./api";
 import { clock, count, dateTime, percent, statuses } from "./presentation";
 
@@ -81,7 +81,10 @@ interface DetailProps {
 }
 
 export function ReleaseDetail({ release, onDecision, onReassess, reassessing, error }: DetailProps) {
-  const { observation, action, policy } = release;
+  const [snapshotId, setSnapshotId] = useState("");
+  const { observation: latest, action, policy } = release;
+  const snapshots = release.observations ?? [];
+  const observation = snapshots.find((item) => item.id === snapshotId) ?? latest;
   const pending = action?.status === "pending" && release.status === "approval";
   return (
     <div className="release-detail">
@@ -104,7 +107,7 @@ export function ReleaseDetail({ release, onDecision, onReassess, reassessing, er
       {pending && (
         <section className="approval-callout">
           <div className="callout-icon"><ShieldAlert size={21} /></div>
-          <div className="callout-copy"><h3>建议中止灰度</h3><p>{observation?.checks[0] ?? observation?.reason} 当前流量保持在 {release.weight}%。</p></div>
+          <div className="callout-copy"><h3>建议中止灰度</h3><p>{latest?.checks[0] ?? latest?.reason} 当前流量保持在 {release.weight}%。</p></div>
           <div className="callout-actions">
             <button className="button subtle" onClick={() => onDecision("reject")}>维持当前</button>
             <button className="button danger" onClick={() => onDecision("approve")}>批准中止</button>
@@ -115,11 +118,17 @@ export function ReleaseDetail({ release, onDecision, onReassess, reassessing, er
         <section className="approval-callout hold">
           <div className="callout-icon"><CircleAlert size={21} /></div>
           <div className="callout-copy"><h3>维持当前灰度</h3>
-            <p>{action?.status === "rejected" ? "发布负责人选择维持当前阶段。" : observation?.reason}</p>
+            <p>{action?.status === "rejected" ? "发布负责人选择维持当前阶段。" : latest?.reason}</p>
           </div>
           <button className="button subtle" onClick={onReassess} disabled={reassessing}>
             <RefreshCw size={14} />{reassessing ? "提交中" : "重新采样"}
           </button>
+        </section>
+      )}
+      {release.status === "superseded" && (
+        <section className="approval-callout hold">
+          <div className="callout-icon"><CircleAlert size={21} /></div>
+          <div className="callout-copy"><h3>该发布已失效</h3><p>原证据和审批记录可在下方查看。</p></div>
         </section>
       )}
       {release.status === "needs_review" && (
@@ -129,16 +138,28 @@ export function ReleaseDetail({ release, onDecision, onReassess, reassessing, er
         </section>
       )}
       {error && <p className="inline-error" role="alert">{error}</p>}
+      {snapshots.length > 1 && (
+        <label className="snapshot-picker">指标快照
+          <select value={observation?.id === latest?.id ? "" : observation?.id ?? ""}
+            onChange={(event) => setSnapshotId(event.target.value)}>
+            <option value="">最新快照</option>
+            {snapshots.slice(1).map((item) => (
+              <option key={item.id} value={item.id}>{item.weight}% 灰度 · {dateTime(item.created_at)}</option>
+            ))}
+          </select>
+        </label>
+      )}
       {observation ? <>
-        <MetricCards observation={observation} />
+        {observation.telemetry.collection_issue ? <p className="inline-error">{observation.telemetry.collection_issue}</p> :
+          <MetricCards observation={observation} />}
         <section className="panel chart-panel">
           <div className="section-heading">
-            <div><h3>错误率趋势</h3><p>{observation.weight}% 灰度 · 最近 {observation.telemetry.window_minutes} 分钟</p></div>
+            <div><h3>错误率趋势</h3><p>{observation.weight}% 灰度 · 最近 {observation.telemetry.window_minutes} 分钟 · {observation.telemetry.source}</p></div>
             <div className="chart-legend"><span><i />灰度版</span><span><i />稳定版</span></div>
           </div>
-          <Suspense fallback={<div className="chart" aria-busy="true" />}>
+          {observation.telemetry.points.length > 0 ? <Suspense fallback={<div className="chart" aria-busy="true" />}>
             <ErrorChart telemetry={observation.telemetry} />
-          </Suspense>
+          </Suspense> : <p className="empty">此观察窗口暂无可绘制的指标。</p>}
         </section>
       </> : <div className="panel empty panel-loading"><Activity size={22} /><p>正在等待第一份指标快照</p></div>}
       <div className="detail-bottom">
@@ -148,9 +169,12 @@ export function ReleaseDetail({ release, onDecision, onReassess, reassessing, er
             <div className="evidence-meta"><span><ShieldCheck size={16} /> 策略判断</span><code>{policy.version}</code></div>
             <ul className="checks">{observation.checks.map((check) => <li key={check}>{check}</li>)}</ul>
             {observation.changes.map((change) => (
-              <div className="change" key={change.pull_request}>
-                <div className="evidence-meta"><span><GitPullRequest size={16} /> 版本变更</span><code>{change.pull_request}</code></div>
+              <div className="change" key={change.path}>
+                <div className="evidence-meta"><span><GitPullRequest size={16} /> 版本变更</span>
+                  {(change.pull_request || change.revision) && <code>{change.pull_request || change.revision.slice(0, 8)}</code>}
+                </div>
                 <p>{change.title}</p><small><CodeXml size={13} />{change.path}</small>
+                {change.url && <p><a href={change.url} target="_blank" rel="noreferrer">比较 GitHub 提交</a></p>}
               </div>
             ))}
             <footer><FileText size={14} /> 快照 {observation.id.slice(0, 8)} · {dateTime(observation.created_at)}</footer>

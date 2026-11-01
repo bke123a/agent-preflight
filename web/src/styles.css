@@ -265,6 +265,8 @@ code { font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace; font
 .timeline small, .timeline p { display: block; color: var(--muted); font-size: 10px; margin-top: 4px; }
 .timeline p { overflow-wrap: anywhere; }
 .muted { color: var(--muted); font-size: 12px; }
+.snapshot-picker { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.snapshot-picker select { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; font: inherit; background: white; color: var(--ink); }
 .inline-error { color: #a52c4d; background: #fff2f6; border-radius: 6px; padding: 8px; font-size: 12px; }
 
 .audit-panel { padding: 7px 14px; }

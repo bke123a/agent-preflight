@@ -1,0 +1,125 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout
+  namespace: checkout
+spec:
+  selector:
+    app: checkout-api
+  ports:
+    - name: http
+      port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout-stable
+  namespace: checkout
+spec:
+  selector:
+    app: checkout-api
+  ports:
+    - name: http
+      port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout-canary
+  namespace: checkout
+spec:
+  selector:
+    app: checkout-api
+  ports:
+    - name: http
+      port: 8080
+---
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: checkout
+  namespace: checkout
+spec:
+  hosts: [checkout.checkout.svc.cluster.local]
+  gateways: [mesh]
+  http:
+    - name: primary
+      route:
+        - destination:
+            host: checkout-stable.checkout.svc.cluster.local
+            port: {number: 8080}
+          weight: 100
+        - destination:
+            host: checkout-canary.checkout.svc.cluster.local
+            port: {number: 8080}
+          weight: 0
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: checkout-api
+  namespace: checkout
+spec:
+  replicas: 2
+  revisionHistoryLimit: 4
+  selector:
+    matchLabels:
+      app: checkout-api
+  template:
+    metadata:
+      labels:
+        app: checkout-api
+      annotations:
+        preflight.io/payment-timeout-ms: "150"
+    spec:
+      containers:
+        - name: checkout
+          image: preflight-checkout:v1
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 40m, memory: 40Mi}
+            limits: {memory: 192Mi}
+  strategy:
+    canary:
+      canaryService: checkout-canary
+      stableService: checkout-stable
+      abortScaleDownDelaySeconds: 5
+      scaleDownDelaySeconds: 10
+      trafficRouting:
+        istio:
+          virtualService:
+            name: checkout
+            routes: [primary]
+      steps:
+        - setWeight: 10
+        - pause: {}
+        - setWeight: 50
+        - pause: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-traffic
+  namespace: checkout
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: checkout-traffic}
+  template:
+    metadata:
+      labels: {app: checkout-traffic}
+    spec:
+      containers:
+        - name: traffic
+          image: preflight-checkout:v1
+          imagePullPolicy: Never
+          command: ["python", "traffic.py", "--rate", "50"]
+          resources:
+            requests: {cpu: 40m, memory: 32Mi}
+            limits: {memory: 128Mi}

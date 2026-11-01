@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from preflight.domain import (
     ActionKind,
     ActionStatus,
+    Decision,
     JobKind,
     JobStatus,
     Outcome,
@@ -16,6 +17,9 @@ from preflight.domain import (
     ReleaseStatus,
     evaluate,
 )
+from preflight.live.kube import DependencyUnavailable
+from preflight.live.rollout import Argo
+from preflight.live.telemetry import Assessment, Prometheus
 from preflight.models import Action, Job, Observation
 from preflight.releases import enqueue, lock_release, record, set_status
 from preflight.replay import Applied, Command, ReplayPublisher, RolloutChanged
@@ -75,10 +79,20 @@ def finish_job(job: Job, status: JobStatus = JobStatus.SUCCEEDED) -> None:
 
 
 class Worker:
-    def __init__(self, sessions: sessionmaker[Session], lease_seconds: int) -> None:
+    def __init__(
+        self,
+        sessions: sessionmaker[Session],
+        lease_seconds: int,
+        argo: Argo | None = None,
+        prometheus: Prometheus | None = None,
+        sample_seconds: int = 35,
+    ) -> None:
         self.sessions = sessions
         self.publisher = ReplayPublisher(sessions)
         self.lease_seconds = lease_seconds
+        self.argo = argo
+        self.prometheus = prometheus
+        self.sample_seconds = sample_seconds
 
     def claim(self) -> Claim | None:
         with self.sessions.begin() as db:
@@ -100,11 +114,14 @@ class Worker:
                 if prepared is None:
                     return
                 command, may_apply = prepared
-                receipt = self.publisher.receipt(command)
+                publisher = self.argo if command.binding else self.publisher
+                if publisher is None:
+                    raise DependencyUnavailable("Argo integration is disabled")
+                receipt = publisher.receipt(command)
                 if receipt is None and may_apply:
-                    receipt = self.publisher.apply(command)
+                    receipt = publisher.apply(command)
                 if receipt is None:
-                    self.fail(claim, "发布动作超过重试上限，等待人工核实。", retryable=False)
+                    self.fail(claim, "等待发布控制器确认动作。", retryable=bool(command.binding))
                 else:
                     self.confirm(claim, receipt)
         except RolloutChanged:
@@ -113,28 +130,64 @@ class Worker:
             logger.exception("Background job failed", extra={"job_id": str(claim.id)})
             self.fail(claim, "后台任务暂时无法完成。")
 
+    def observe(self, claim: Claim) -> Assessment | None:
+        with self.sessions.begin() as db:
+            job = owned_job(db, claim)
+            if job is None:
+                return None
+            release = lock_release(db, job.release_id)
+            if self.skip_assessment(db, job, release):
+                return None
+            policy = Policy.model_validate(release.policy)
+            target = release.target
+            scenario_key = release.scenario
+        if target:
+            if self.prometheus is None:
+                raise DependencyUnavailable("Prometheus integration is disabled")
+            return self.prometheus.observe(target, policy)
+        scenario = SCENARIOS[scenario_key]
+        return Assessment(
+            scenario.stable,
+            scenario.canary,
+            metrics(scenario, policy.window_minutes),
+            scenario_changes(scenario),
+        )
+
+    def skip_assessment(self, db, job, release) -> bool:
+        if (release.generation, release.weight, release.status) != (
+            job.generation,
+            job.weight,
+            ReleaseStatus.ANALYZING,
+        ):
+            finish_job(job)
+            return True
+        if job.attempts > MAX_ATTEMPTS:
+            finish_job(job, JobStatus.FAILED)
+            set_status(db, release, ReleaseStatus.NEEDS_REVIEW)
+            record(db, release, "job_failed", "指标评估达到重试上限，请人工核实。")
+            return True
+        return False
+
     def assess(self, claim: Claim) -> None:
+        assessment = self.observe(claim)
+        if assessment is None:
+            return
         with self.sessions.begin() as db:
             job = owned_job(db, claim)
             if job is None:
                 return
             release = lock_release(db, job.release_id)
-            if (release.generation, release.weight, release.status) != (
-                job.generation,
-                job.weight,
-                ReleaseStatus.ANALYZING,
-            ):
-                finish_job(job)
-                return
-            if job.attempts > MAX_ATTEMPTS:
-                finish_job(job, JobStatus.FAILED)
-                set_status(db, release, ReleaseStatus.NEEDS_REVIEW)
-                record(db, release, "job_failed", "指标评估达到重试上限，请人工核实。")
+            if self.skip_assessment(db, job, release):
                 return
 
-            scenario = SCENARIOS[release.scenario]
             policy = Policy.model_validate(release.policy)
-            decision = evaluate(policy, scenario.stable, scenario.canary)
+            decision = evaluate(policy, assessment.stable, assessment.canary)
+            if assessment.unavailable:
+                decision = Decision(
+                    outcome=Outcome.INSUFFICIENT,
+                    reason=assessment.unavailable,
+                    checks=["检查新旧版本采集目标和 Prometheus 可用性后重新采样。"],
+                )
             observation = Observation(
                 release_id=release.id,
                 weight=release.weight,
@@ -142,8 +195,8 @@ class Worker:
                 outcome=decision.outcome,
                 reason=decision.reason,
                 checks=decision.checks,
-                telemetry=metrics(scenario, policy.window_minutes),
-                changes=scenario_changes(scenario),
+                telemetry=assessment.telemetry,
+                changes=assessment.changes,
             )
             db.add(observation)
             db.flush()
@@ -200,7 +253,8 @@ class Worker:
                 ReleaseStatus.EXECUTING,
             ):
                 finish_job(job, JobStatus.FAILED)
-                action.status = ActionStatus.NEEDS_REVIEW
+                if action.status != ActionStatus.SUPERSEDED:
+                    action.status = ActionStatus.NEEDS_REVIEW
                 record(db, release, "job_failed", "控制面版本或阶段已变化，停止自动重试。")
                 return None
             if action.status == ActionStatus.QUEUED:
@@ -219,6 +273,7 @@ class Worker:
                 action.revision,
                 action.expected_generation,
                 action.expected_weight,
+                release.target or {},
             )
             return command, job.attempts <= MAX_ATTEMPTS
 
@@ -229,20 +284,34 @@ class Worker:
                 return
             release = lock_release(db, job.release_id)
             action = db.get_one(Action, job.action_id)
+            if release.status != ReleaseStatus.EXECUTING or action.status != ActionStatus.RUNNING:
+                finish_job(job, JobStatus.FAILED)
+                return
             release.weight = receipt.weight
             release.generation = receipt.generation
             action.status = ActionStatus.SUCCEEDED
             finish_job(job)
             if receipt.weight == 0:
                 set_status(db, release, ReleaseStatus.ABORTED)
-                message = "灰度已中止，流量已回到稳定版。"
+                message = (
+                    "Argo 已中止灰度，Istio 路由配置已切回稳定版。"
+                    if release.target
+                    else "灰度已中止，流量已回到稳定版。"
+                )
             elif receipt.weight == 100:
                 set_status(db, release, ReleaseStatus.PROMOTED)
-                message = "新版已接收全部流量。"
+                message = (
+                    "Argo 已将新版设为稳定版，Istio 路由已指向稳定服务。"
+                    if release.target
+                    else "新版已接收全部流量。"
+                )
             else:
                 set_status(db, release, ReleaseStatus.ANALYZING)
                 message = f"灰度已推进到 {receipt.weight}%，开始下一阶段评估。"
-                enqueue(db, release, JobKind.ASSESS)
+                if receipt.binding and release.target:
+                    release.target = {**release.target, **receipt.binding}
+                delay = timedelta(seconds=self.sample_seconds) if release.target else timedelta()
+                enqueue(db, release, JobKind.ASSESS, delay=delay)
             record(
                 db,
                 release,
@@ -259,6 +328,9 @@ class Worker:
             if job is None:
                 return
             release = lock_release(db, job.release_id)
+            if release.status == ReleaseStatus.SUPERSEDED:
+                finish_job(job, JobStatus.FAILED)
+                return
             if retryable and job.attempts < MAX_ATTEMPTS:
                 finish_job(job, JobStatus.QUEUED)
                 now = db.scalar(select(func.clock_timestamp()))

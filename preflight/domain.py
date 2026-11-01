@@ -11,6 +11,7 @@ class ReleaseStatus(StrEnum):
     PROMOTED = "promoted"
     ABORTED = "aborted"
     NEEDS_REVIEW = "needs_review"
+    SUPERSEDED = "superseded"
 
 
 class Outcome(StrEnum):
@@ -31,6 +32,7 @@ class ActionStatus(StrEnum):
     SUCCEEDED = "succeeded"
     REJECTED = "rejected"
     NEEDS_REVIEW = "needs_review"
+    SUPERSEDED = "superseded"
 
 
 class JobKind(StrEnum):

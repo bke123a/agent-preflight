@@ -1,0 +1,210 @@
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from math import isfinite
+
+import httpx
+
+from preflight.domain import Cohort, Policy
+from preflight.live.kube import DependencyUnavailable
+
+
+@dataclass(frozen=True)
+class Assessment:
+    stable: Cohort
+    canary: Cohort
+    telemetry: dict
+    changes: list[dict]
+    unavailable: str | None = None
+
+
+def snapshot(stable: Cohort, canary: Cohort, **details) -> dict:
+    def serialize(cohort: Cohort) -> dict:
+        return {**cohort.model_dump(), "error_rate": round(cohort.error_rate, 2)}
+
+    return {"stable": serialize(stable), "canary": serialize(canary), **details}
+
+
+class Prometheus:
+    def __init__(self, url: str, timeout: float) -> None:
+        self.client = httpx.Client(base_url=url, timeout=timeout, trust_env=False)
+
+    def close(self) -> None:
+        self.client.close()
+
+    def request(self, endpoint: str, **params) -> list[dict]:
+        try:
+            response = self.client.get(f"/api/v1/{endpoint}", params=params)
+            response.raise_for_status()
+            payload = response.json()
+            if payload["status"] != "success":
+                raise ValueError("Query failed")
+            return payload["data"]["result"]
+        except (httpx.HTTPError, ValueError, KeyError) as error:
+            raise DependencyUnavailable("Prometheus 查询暂时不可用。") from error
+
+    def observe(self, target: dict, policy: Policy) -> Assessment:
+        end = datetime.now(UTC).timestamp()
+        pause = datetime.fromisoformat(target["paused_at"]).timestamp()
+        window = max(1, min(policy.window_minutes * 60, int(end - pause)))
+        start = end - window
+
+        # Match ReplicaSet hashes discovered from the actual rollout. Escape namespace values
+        # before placing them in PromQL; the Kubernetes client uses independently scoped RBAC.
+        hashes = {target["stable"]["hash"], target["canary"]["hash"]}
+        if any(not value.isalnum() for value in hashes) or len(hashes) != 2:
+            raise ValueError("Invalid rollout cohort hashes")
+        namespace = target["namespace"]
+        if not namespace or not all(ch.isalnum() or ch == "-" for ch in namespace):
+            raise ValueError("Invalid Kubernetes namespace")
+        labels = (
+            f'job="checkout",namespace="{namespace}",rollout_hash=~"{"|".join(sorted(hashes))}"'
+        )
+        totals = f"sum by (rollout_hash) (increase(checkout_requests_total{{{labels}}}[{window}s]))"
+        errors = (
+            "sum by (rollout_hash) "
+            f'(increase(checkout_requests_total{{{labels},result="error"}}[{window}s]))'
+        )
+        latency = (
+            "histogram_quantile(0.95, sum by (rollout_hash,le) "
+            f"(increase(checkout_duration_seconds_bucket{{{labels}}}[{window}s])))"
+        )
+        trend_window = min(20, max(window // 3, 4))
+        trend = (
+            f'100 * sum by (rollout_hash) (rate(checkout_requests_total{{{labels},result="error"}}'
+            f"[{trend_window}s])) / sum by (rollout_hash) "
+            f"(rate(checkout_requests_total{{{labels}}}[{trend_window}s]))"
+        )
+        coverage = f"min by (rollout_hash) (min_over_time(up{{{labels}}}[{min(window, 12)}s]))"
+
+        try:
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                totals_task, errors_task, latency_task, coverage_task = [
+                    pool.submit(self.request, "query", query=query, time=end)
+                    for query in (totals, errors, latency, coverage)
+                ]
+                trend_task = pool.submit(
+                    self.request,
+                    "query_range",
+                    query=trend,
+                    start=min(start + trend_window, end),
+                    end=end,
+                    step=max(3, window // 40),
+                )
+                results = [
+                    values(task.result())
+                    for task in (
+                        totals_task,
+                        errors_task,
+                        latency_task,
+                        coverage_task,
+                    )
+                ]
+                series = trend_task.result()
+            stable, canary = (cohort(target[key]["hash"], results) for key in ("stable", "canary"))
+            issue = collection_issue(hashes, results)
+        except DependencyUnavailable:
+            stable = canary = Cohort(requests=0, errors=0, p95_ms=0)
+            issue = "Prometheus 无法返回完整指标，保持当前灰度。"
+            series = []
+
+        telemetry = snapshot(
+            stable,
+            canary,
+            source="Prometheus · Kubernetes",
+            window_minutes=round(window / 60, 2),
+            window_start=datetime.fromtimestamp(start, UTC).isoformat(),
+            window_end=datetime.fromtimestamp(end, UTC).isoformat(),
+            queries={
+                "requests": totals,
+                "errors": errors,
+                "latency": latency,
+                "coverage": coverage,
+            },
+            points=chart_points(series, target["stable"]["hash"], target["canary"]["hash"], end),
+            collection_issue=issue,
+        )
+        return Assessment(stable, canary, telemetry, revision_changes(target), issue)
+
+
+def values(items: list[dict]) -> dict[str, float]:
+    result = {}
+    for item in items:
+        value = float(item["value"][1])
+        if isfinite(value):
+            result[item["metric"]["rollout_hash"]] = value
+    return result
+
+
+def collection_issue(hashes: set[str], results: list[dict[str, float]]) -> str | None:
+    totals, errors, latency, coverage = results
+    if any(coverage.get(value) != 1 for value in hashes):
+        return "有版本缺少健康的监控采集，保持当前灰度。"
+    for revision in hashes:
+        if totals.get(revision, 0) > 0 and (revision not in errors or revision not in latency):
+            return "有版本缺少错误率或延迟指标，保持当前灰度。"
+    return None
+
+
+def cohort(revision: str, results: list[dict[str, float]]) -> Cohort:
+    totals, errors, latency, _coverage = results
+    count = max(0, round(totals.get(revision, 0)))
+    failed = max(0, round(errors.get(revision, 0)))
+    return Cohort(
+        requests=count,
+        errors=min(count, failed),
+        p95_ms=max(0, round(latency.get(revision, 0) * 1_000)),
+    )
+
+
+def chart_points(series: list[dict], stable: str, canary: str, end: float) -> list[dict]:
+    points: dict[float, dict] = {}
+    for item in series:
+        revision = item["metric"]["rollout_hash"]
+        for moment, raw in item["values"]:
+            value = float(raw)
+            row = points.setdefault(
+                moment,
+                {
+                    "minutes_ago": round((end - moment) / 60, 2),
+                    "stable": None,
+                    "canary": None,
+                },
+            )
+            if isfinite(value):
+                row["stable" if revision == stable else "canary"] = round(value, 3)
+    return [points[moment] for moment in sorted(points)]
+
+
+def revision_changes(target: dict) -> list[dict]:
+    stable, canary = target["stable"], target["canary"]
+    repository = target["repository"]
+    known_commits = all(
+        len(revision["commit"]) == 40 and all(ch in "0123456789abcdef" for ch in revision["commit"])
+        for revision in (stable, canary)
+    )
+    url = None
+    if repository and known_commits and stable["commit"] != canary["commit"]:
+        url = f"https://github.com/{repository}/compare/{stable['commit']}...{canary['commit']}"
+    changes = [
+        {
+            "pull_request": "",
+            "title": "结账服务容器镜像变更",
+            "path": f"{stable['image']} → {canary['image']}",
+            "source": "Kubernetes ReplicaSet 与构建注解",
+            "revision": canary["commit"],
+            "url": url,
+        }
+    ]
+    old_timeout, new_timeout = stable.get("payment_timeout_ms"), canary.get("payment_timeout_ms")
+    if old_timeout and new_timeout and old_timeout != new_timeout:
+        changes.append(
+            {
+                "pull_request": "",
+                "title": "支付超时配置变更",
+                "path": f"{old_timeout} ms → {new_timeout} ms",
+                "source": "Kubernetes 构建参数注解",
+                "revision": canary["commit"],
+            }
+        )
+    return changes

@@ -1,0 +1,106 @@
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from preflight.domain import ActionKind, Policy
+from preflight.live.kube import DependencyUnavailable, PatchConflict
+from preflight.live.rollout import Argo, Revision, ServiceTarget, Stage
+from preflight.live.telemetry import Prometheus, collection_issue, revision_changes
+from preflight.replay import Command, RolloutChanged
+
+
+class FakeKubernetes:
+    def __init__(self, conflict=False):
+        self.patches = []
+        self.conflict = conflict
+
+    def update_status(self, resource, version, patch):
+        self.patches.append((resource.name, version, patch))
+        if self.conflict:
+            raise PatchConflict(resource.path)
+
+
+def live_command(kind):
+    target = ServiceTarget(
+        "checkout", "checkout-api", "checkout", "checkout-canary", "checkout-stable", "checkout", ""
+    )
+    stage = Stage(
+        uid="test-rollout",
+        spec_generation=4,
+        version="920",
+        step=1,
+        weight=10,
+        paused_at="2026-01-01T00:00:00Z",
+        stable=Revision("stablehash", "checkout:v1", "", "150"),
+        canary=Revision("canaryhash", "checkout:v2", "", "35"),
+        aborted=False,
+        complete=False,
+        ready=True,
+    )
+    command = Command(uuid4(), uuid4(), kind, stage.canary.hash, 1, 10, stage.binding())
+    return target, stage, command
+
+
+def test_promotion_is_bound_to_resource_version_and_only_releases_one_pause(monkeypatch):
+    target, stage, command = live_command(ActionKind.PROMOTE)
+    kube = FakeKubernetes(conflict=True)
+    argo = Argo(kube, target)
+    monkeypatch.setattr(argo, "read", lambda: stage)
+    assert argo.apply(command) is None
+    assert kube.patches == [("checkout-api", "920", {"pauseConditions": None})]
+
+    next_stage = replace(stage, step=3, weight=50, paused_at="2026-01-01T00:01:00Z")
+    monkeypatch.setattr(argo, "read", lambda: next_stage)
+    assert argo.receipt(command).weight == 50
+    assert argo.apply(command).binding["paused_at"] == next_stage.paused_at
+    assert len(kube.patches) == 1
+
+
+def test_abort_waits_for_route_and_refuses_replaced_spec(monkeypatch):
+    import pytest
+
+    target, stage, command = live_command(ActionKind.ABORT)
+    kube = FakeKubernetes()
+    argo = Argo(kube, target)
+    abort_pending = replace(stage, aborted=True, ready=False)
+    monkeypatch.setattr(argo, "read", lambda: abort_pending)
+    assert argo.apply(command) is None
+    assert not kube.patches
+
+    monkeypatch.setattr(argo, "read", lambda: replace(abort_pending, weight=0))
+    assert argo.receipt(command).weight == 0
+
+    monkeypatch.setattr(argo, "read", lambda: replace(stage, spec_generation=5))
+    with pytest.raises(RolloutChanged):
+        argo.apply(command)
+    assert not kube.patches
+
+
+def test_missing_error_series_is_not_interpreted_as_zero():
+    totals = {"stable": 50, "canary": 40}
+    errors = {"stable": 0}
+    latency = {"stable": 0.1, "canary": 0.09}
+    coverage = {"stable": 1, "canary": 1}
+    assert collection_issue(set(totals), [totals, errors, latency, coverage])
+    errors["canary"] = 0
+    assert collection_issue(set(totals), [totals, errors, latency, coverage]) is None
+
+
+def test_prometheus_unavailable_preserves_config_change_evidence(monkeypatch):
+    target, stage, _command = live_command(ActionKind.ABORT)
+    stage = replace(stage, paused_at=(datetime.now(UTC) - timedelta(seconds=37)).isoformat())
+    binding = {**stage.binding(), "namespace": target.namespace, "repository": ""}
+
+    def failed_query(*_args, **_kwargs):
+        raise DependencyUnavailable("Prometheus unavailable")
+
+    prometheus = Prometheus("http://localhost:9090", 0.1)
+    monkeypatch.setattr(prometheus, "request", failed_query)
+    try:
+        result = prometheus.observe(binding, Policy())
+        assert result.unavailable
+        assert result.canary.requests == 0
+        assert result.telemetry["points"] == []
+    finally:
+        prometheus.close()
+    assert revision_changes(binding)[1]["path"] == "150 ms → 35 ms"
