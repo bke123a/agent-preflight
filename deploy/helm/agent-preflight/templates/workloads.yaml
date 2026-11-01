@@ -74,6 +74,18 @@ spec:
           {{- else if and (eq $part "api") (not $.Values.allowDemoIdentity) }}
           env:
             {{- include "preflight.oidc" $ | nindent 12 }}
+          {{- else if and (eq $part "worker") $.Values.model.name }}
+          env:
+            - {name: PREFLIGHT_MODEL_URL, value: {{ $.Values.model.baseUrl | quote }}}
+            - {name: PREFLIGHT_MODEL_NAME, value: {{ $.Values.model.name | quote }}}
+            - {name: PREFLIGHT_MODEL_TIMEOUT_SECONDS, value: {{ $.Values.model.timeoutSeconds | quote }}}
+            {{- with $.Values.model.existingSecret }}
+            - name: WEILOO_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ $.Values.model.secretKey | quote }}
+            {{- end }}
           {{- end }}
           {{- end }}
       {{- if eq $part "web" }}

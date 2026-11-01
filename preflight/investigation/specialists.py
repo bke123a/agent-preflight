@@ -1,14 +1,22 @@
 from preflight.investigation.contracts import AgentRole, Citation, Finding, InvestigationRequest
 from preflight.investigation.documents import available_time
+from preflight.investigation.error_outcomes import compare_error_outcomes
 from preflight.investigation.memory import IncidentMemory
+from preflight.live.telemetry import Prometheus
 
 
 def investigate(
     role: AgentRole,
     request: InvestigationRequest,
     memory: IncidentMemory | None = None,
+    prometheus: Prometheus | None = None,
 ) -> Finding:
     if role == "telemetry":
+        if request.task == "check_error_outcomes":
+            if prometheus is None:
+                return Finding(role=role, state="unavailable", summary="Prometheus 未配置。")
+            result = compare_error_outcomes(request, prometheus)
+            return Finding(role=role, state="done", summary=result.summary, tool_result=result)
         return telemetry(request)
     if role == "changes":
         return changes(request)
@@ -33,7 +41,12 @@ def telemetry(request: InvestigationRequest) -> Finding:
             Citation(
                 title="Prometheus 观察窗口",
                 reference=f"observation:{request.observation_id}",
-                excerpt=f"新旧版分别采集 {canary['requests']} 和 {stable['requests']} 个请求。",
+                excerpt=(
+                    f"灰度版采集 {canary['requests']} 个请求，"
+                    f"错误率 {canary['error_rate']:.2f}%，P95 {canary['p95_ms']} ms。"
+                    f"稳定版采集 {stable['requests']} 个请求，"
+                    f"错误率 {stable['error_rate']:.2f}%，P95 {stable['p95_ms']} ms。"
+                ),
             )
         ],
     )

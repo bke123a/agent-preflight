@@ -20,6 +20,8 @@ class ServiceTarget:
     metrics_job: str = "checkout"
     requests_metric: str = "checkout_requests_total"
     latency_bucket_metric: str = "checkout_duration_seconds_bucket"
+    model_diff_enabled: bool = False
+    error_breakdown_metric: str | None = None
 
     @property
     def rollout(self) -> Resource:

@@ -1,6 +1,6 @@
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ReleaseStatus(StrEnum):
@@ -52,11 +52,18 @@ class Policy(BaseModel):
     model_config = ConfigDict(frozen=True)
     version: str = Field(default="baseline-v1", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$")
     window_minutes: int = Field(default=15, gt=0)
+    minimum_observation_seconds: int = Field(default=0, ge=0, le=3600)
     minimum_requests: int = Field(default=200, gt=0)
     max_error_rate: float = Field(default=2.0, gt=0, le=100)
     max_error_delta: float = Field(default=1.0, gt=0, le=100)
     max_latency_ratio: float = Field(default=1.5, gt=1)
     auto_promote: bool = True
+
+    @model_validator(mode="after")
+    def validate_observation_window(self):
+        if self.minimum_observation_seconds > self.window_minutes * 60:
+            raise ValueError("Minimum observation time cannot exceed the window")
+        return self
 
 
 class Cohort(BaseModel):

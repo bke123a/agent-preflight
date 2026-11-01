@@ -5,7 +5,8 @@ import type { Identity, Policy, Target } from "./api";
 import { dateTime } from "./presentation";
 
 const thresholds = [
-  ["window_minutes", "观察窗口（分钟）", 1],
+  ["window_minutes", "观察窗口（分钟）", 1, 1],
+  ["minimum_observation_seconds", "最短观察时长（秒）", 1, 0],
   ["minimum_requests", "每个版本的最少请求量", 1],
   ["max_error_rate", "新版最高错误率（%）", 0.01],
   ["max_error_delta", "新旧错误率最大差值（百分点）", 0.01],
@@ -25,8 +26,8 @@ function PolicyEditor({ target, policy, editable }: { target: Target; policy: Po
   return <form className="policy-form" onSubmit={(event) => { event.preventDefault(); publish.mutate(); }}>
     {editable && <label>新策略版本<input value={draft.version} required maxLength={40} pattern="[a-zA-Z0-9][a-zA-Z0-9._\\-]*"
       onChange={(event) => setDraft({ ...draft, version: event.target.value })} /></label>}
-    {thresholds.map(([field, label, step]) => <label key={field}>{label}
-      <input type="number" step={step} min={step} required readOnly={!editable} value={draft[field] || ""}
+    {thresholds.map(([field, label, step, minimum]) => <label key={field}>{label}
+      <input type="number" step={step} min={minimum ?? step} required readOnly={!editable} value={draft[field]}
         onChange={(event) => setDraft({ ...draft, [field]: Number(event.target.value) })} />
     </label>)}
     <label className="policy-switch"><input type="checkbox" checked={draft.auto_promote} disabled={!editable}

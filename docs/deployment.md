@@ -23,14 +23,14 @@ Docker Compose 运行三个内置发布案例和三个 A2A Agent，默认只监�
 | preflight-database | PREFLIGHT_DATABASE_URL |
 | preflight-knowledge | PREFLIGHT_KNOWLEDGE_URL |
 
-业务库用于迁移、队列和工作流检查点。知识库需要 pgvector，初始化账号需要创建表、索引及扩展的权限。可以由 DBA 预先创建扩展。已有知识库的行会被保留，历史服务会补齐新字段及复核表。需要私有 GitHub 读取凭据或模型时，用 secrets.worker 指定额外 Secret，键为 PREFLIGHT_GITHUB_TOKEN、PREFLIGHT_MODEL_URL、PREFLIGHT_MODEL_NAME、PREFLIGHT_MODEL_TOKEN。镜像访问凭据通过 images.pullSecrets 配置，也可改为自建镜像地址。
+业务库用于迁移、队列和工作流检查点。知识库需要 pgvector，初始化账号需要创建表、索引及扩展的权限。可以由 DBA 预先创建扩展。已有知识库的行会被保留，历史服务会补齐新字段及复核表。私有 GitHub 读取凭据通过 secrets.worker 引用含 PREFLIGHT_GITHUB_TOKEN 的 Secret。镜像访问凭据通过 images.pullSecrets 配置，也可改为自建镜像地址。
 
     helm upgrade --install release deploy/helm/agent-preflight --namespace preflight --create-namespace -f preflight-values.yaml --wait --timeout 8m
     kubectl -n preflight port-forward svc/release-preflight-web 8080:80
 
 由集群 HTTPS Ingress 或 Gateway 将工作台域名转给 Web Service。Agent Service 供集群内 Worker 调用，Helm 包含依赖 CNI 支持的入站 NetworkPolicy。API 账号读取工作负载，Worker 账号额外获得配置目标的 Rollout 状态更新权限。相同命名空间的 ReplicaSet 元数据可按名读取。
 
-下一次发现新修订时复制最新策略。已进入灰度的修订继续使用发现时的策略。kind 默认允许自动放量，Helm 接入示例要求每次放量经过人工批准。
+下一次发现新修订时复制最新策略。已进入灰度的修订继续使用发现时的策略。策略的 minimum_observation_seconds 控制每一阶灰度的最短观察时长，minimum_requests 控制每个版本的最少请求量。kind 默认允许自动放量，Helm 接入示例要求每次放量经过人工批准。
 
 ## 追踪与指标
 
@@ -38,7 +38,19 @@ Docker Compose 运行三个内置发布案例和三个 A2A Agent，默认只监�
 
 在 Grafana Explore 中选择 Preflight traces，填入发布详情里的 Trace ID。链路覆盖 LangGraph 调查、A2A 调用、历史检索、可选模型和 Argo 执行。Argo 动作的 trace_id 保存于确认事件。Preflight metrics 提供 preflight_jobs、preflight_oldest_ready_job_seconds 和 preflight_expired_leases。Helm 可将 otlpEndpoint 指向自有 OTLP HTTP Collector，并让现有 Prometheus 抓取内部 API Service 的 /metrics。[本地 Grafana](http://127.0.0.1:3000/explore)
 
-模型使用 OpenAI 兼容的 /chat/completions 接口和 JSON 返回。设置 PREFLIGHT_MODEL_URL 为包含 /v1 的服务地址。启用后，Worker 将限定数量的证据摘要发送给配置的推理服务。Worker 校验模型返回的证据编号，超时或格式错误时保留规则和 Agent 证据。
+## 模型与代码差异
+
+Worker 支持 OpenAI 兼容的 /chat/completions。默认 Base URL 是 https://ai.weiloo.com/v1。设置 PREFLIGHT_MODEL_NAME 启用模型，联调使用 gpt-5.6-sol。通过环境变量或 Secret 提供 WEILOO_API_KEY。本地与 Compose 可参考 [.env.example](../.env.example)，PREFLIGHT_MODEL_URL 和 PREFLIGHT_MODEL_TIMEOUT_SECONDS 可覆盖地址和超时。兼容已有的 PREFLIGHT_MODEL_TOKEN。
+
+Helm 使用 model.baseUrl、model.name、model.timeoutSeconds、model.existingSecret 和 model.secretKey。预先创建 Secret 并通过 model.existingSecret 引用。默认键为 WEILOO_API_KEY，Helm 将其只注入 Worker。
+
+模型可使用 Agent 证据摘要。每个服务的 model_diff_enabled 默认关闭，开启后，该服务的部署代码差异也可发送到模型端点。Worker 根据保存的两版 Git SHA 取代码差异，最多送入 8 个片段、共 8,000 字符。模型结果的引用编号由 Worker 校验，代码引用指向部署提交及文件行段。超时或格式错误时，工作台保留规则结论和 Agent 证据。
+
+### 遥测补查
+
+为服务配置 `targets[].error_breakdown_metric`，填入计数器名称。该计数器需覆盖两版的全部请求，提供 `status_code` 和有限取值的 `error_reason` 标签，并使用与评估指标相同的 `job`、`namespace`、`rollout_hash`。如果已有请求计数器包含这些标签，可以复用它。库存示例使用 `inventory_requests_total`。
+
+当模型提出验证请求时，LangGraph 最多通过 A2A 调用一次遥测 Agent。遥测 Agent 使用预定义 PromQL，比对本次观察快照中两版的错误分布。模型可给出响应码或原因标识，版本、时间窗口和指标名由平台绑定。分组计数须与原观察快照的请求量相符。若两版覆盖不足，页面会标记缺少分组指标。结果、查询范围、耗时和 A2A 任务 ID 随调查记录保存。
 
 ## 数据库主备参考
 

@@ -51,6 +51,18 @@ class Prometheus:
     def observe(self, target: dict, policy: Policy) -> Assessment:
         end = datetime.now(UTC).timestamp()
         pause = datetime.fromisoformat(target["paused_at"]).timestamp()
+        if end - pause < policy.minimum_observation_seconds:
+            message = f"当前阶段未达到 {policy.minimum_observation_seconds} 秒的最短观察时长。"
+            empty = Cohort(requests=0, errors=0, p95_ms=0)
+            telemetry = snapshot(
+                empty,
+                empty,
+                source="Prometheus · Kubernetes",
+                points=[],
+                window_minutes=0,
+                collection_issue=message,
+            )
+            return Assessment(empty, empty, telemetry, revision_changes(target), message)
         window = max(1, min(policy.window_minutes * 60, int(end - pause)))
         start = end - window
 

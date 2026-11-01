@@ -1,6 +1,7 @@
 import logging
 import signal
 from contextlib import ExitStack
+from math import ceil
 from threading import Event
 from time import monotonic, sleep
 
@@ -49,16 +50,26 @@ def main() -> None:
     targets = {}
     resources = ExitStack()
     investigation = None
+    investigation_lease_seconds = None
+    if settings.kubernetes_enabled:
+        github = GitHub(settings.github_token.get_secret_value(), settings.github_timeout_seconds)
+        resources.callback(github.close)
     configure_tracing("preflight-worker")
     if settings.investigations_enabled:
         synthesizer = None
-        if bool(settings.model_url) != bool(settings.model_name):
-            raise ValueError("Model URL and name must be configured together")
-        if settings.model_url:
+        endpoint = settings.model_endpoint()
+        if endpoint:
             synthesizer = Synthesizer(
-                settings.model_url, settings.model_name, settings.model_token.get_secret_value()
+                endpoint,
+                settings.model_name.strip(),
+                settings.model_token.get_secret_value(),
+                settings.model_timeout_seconds,
             )
             resources.callback(synthesizer.close)
+            # The graph has up to four sequential A2A stages including model verification.
+            investigation_lease_seconds = ceil(
+                16 + settings.github_timeout_seconds + settings.model_timeout_seconds + 10
+            )
         url = make_url(settings.database_url).set(drivername="postgresql")
         dsn = url.render_as_string(hide_password=False)
         setup_checkpoints(dsn)
@@ -82,6 +93,7 @@ def main() -> None:
             ),
             PostgresSaver(pool),
             synthesizer,
+            github,
         )
     if settings.kubernetes_enabled:
         kube = Kubernetes(
@@ -92,7 +104,6 @@ def main() -> None:
         targets = configured_targets(settings)
         rollouts = Rollouts.connect(kube, targets)
         prometheus = Prometheus(settings.prometheus_url, settings.cluster_timeout_seconds)
-        github = GitHub(settings.github_token.get_secret_value(), settings.github_timeout_seconds)
     worker = Worker(
         sessions,
         settings.job_lease_seconds,
@@ -101,6 +112,7 @@ def main() -> None:
         settings.sample_seconds,
         github,
         investigation,
+        investigation_lease_seconds,
     )
     stopping = Event()
 
@@ -128,8 +140,6 @@ def main() -> None:
             kube.close()
         if prometheus:
             prometheus.close()
-        if github:
-            github.close()
         resources.close()
 
 

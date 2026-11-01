@@ -100,3 +100,39 @@ def test_api_error_has_a_safe_fallback(github):
     evidence = client.compare(target())
     assert evidence.state == "unavailable"
     assert not evidence.commits
+
+
+def test_model_diff_uses_deployed_sha_and_known_source_paths(github):
+    def result(request):
+        assert request.url.path.endswith(f"{BASE}...{HEAD}")
+        return httpx.Response(
+            200,
+            json={
+                "status": "ahead",
+                "total_commits": 1,
+                "commits": [],
+                "files": [
+                    {
+                        "filename": "inventory.py",
+                        "status": "modified",
+                        "additions": 1,
+                        "deletions": 0,
+                        "patch": "@@ -10,1 +10,2 @@\n x = 1\n+return 503",
+                    },
+                    {
+                        "filename": ".env",
+                        "status": "modified",
+                        "additions": 1,
+                        "deletions": 0,
+                        "patch": "@@ -0,0 +1 @@\n+KEY=example",
+                    },
+                ],
+            },
+        )
+
+    client = github(result)
+    comparison = client.compare(target())
+    assert "return 503" not in comparison.model_dump_json()
+    [evidence] = client.diff_evidence(comparison)
+    assert evidence.patch.endswith("+return 503")
+    assert evidence.reference == f"https://github.com/team/service/blob/{HEAD}/inventory.py#L10-L11"
