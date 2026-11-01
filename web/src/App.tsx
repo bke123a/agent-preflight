@@ -155,7 +155,7 @@ export function App() {
         <div className="sidebar-footer">
           <div className="sandbox-icon"><FlaskConical size={17} /></div>
           <div><strong>{live ? "本地 Kubernetes" : "本地沙箱"}</strong>
-            <small>{live ? "集群模式 · v0.2" : "回放模式"}</small></div>
+            <small>{live ? "集群模式 · v0.3" : "回放模式"}</small></div>
         </div>
       </aside>
 

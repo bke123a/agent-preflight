@@ -38,6 +38,7 @@ class ActionStatus(StrEnum):
 class JobKind(StrEnum):
     ASSESS = "assess"
     EXECUTE = "execute"
+    INVESTIGATE = "investigate"
 
 
 class JobStatus(StrEnum):

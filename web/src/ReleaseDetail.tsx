@@ -5,6 +5,8 @@ import {
 import { lazy, Suspense, useState } from "react";
 import type { AuditEvent, Decision, Observation, ReleaseDetail as ReleaseRecord } from "./api";
 import { clock, count, dateTime, percent, statuses } from "./presentation";
+import { SourceChanges } from "./SourceChanges";
+import { InvestigationPanel } from "./Investigation";
 
 const ErrorChart = lazy(() => import("./Chart").then(({ ErrorChart }) => ({ default: ErrorChart })));
 
@@ -162,6 +164,7 @@ export function ReleaseDetail({ release, onDecision, onReassess, reassessing, er
           </Suspense> : <p className="empty">此观察窗口暂无可绘制的指标。</p>}
         </section>
       </> : <div className="panel empty panel-loading"><Activity size={22} /><p>正在等待第一份指标快照</p></div>}
+      {observation?.investigation && <InvestigationPanel result={observation.investigation} />}
       <div className="detail-bottom">
         <section className="panel evidence">
           <div className="section-heading"><h3><ListChecks size={16} /> 发布证据</h3></div>
@@ -177,6 +180,7 @@ export function ReleaseDetail({ release, onDecision, onReassess, reassessing, er
                 {change.url && <p><a href={change.url} target="_blank" rel="noreferrer">比较 GitHub 提交</a></p>}
               </div>
             ))}
+            {observation.git_comparison && <SourceChanges evidence={observation.git_comparison} />}
             <footer><FileText size={14} /> 快照 {observation.id.slice(0, 8)} · {dateTime(observation.created_at)}</footer>
           </> : <p className="muted">指标评估完成后在此显示。</p>}
         </section>

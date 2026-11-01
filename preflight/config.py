@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,3 +25,9 @@ class Settings(BaseSettings):
     rollout_canary_service: str = "checkout-canary"
     rollout_container: str = "checkout"
     github_repository: str = ""
+    github_token: SecretStr = SecretStr("")
+    github_timeout_seconds: float = Field(default=3, gt=0, le=5)
+    investigations_enabled: bool = False
+    telemetry_agent_url: str = "http://agent-telemetry:8000"
+    changes_agent_url: str = "http://agent-changes:8000"
+    history_agent_url: str = "http://agent-history:8000"

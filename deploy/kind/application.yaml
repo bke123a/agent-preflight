@@ -14,7 +14,7 @@ spec:
       serviceAccountName: preflight-api
       containers:
         - name: api
-          image: preflight-platform:0.2.0
+          image: preflight-platform:0.3.0
           imagePullPolicy: Never
           envFrom:
             - configMapRef: {name: preflight}
@@ -53,9 +53,16 @@ spec:
       serviceAccountName: preflight-worker
       containers:
         - name: worker
-          image: preflight-platform:0.2.0
+          image: preflight-platform:0.3.0
           imagePullPolicy: Never
           command: ["python", "-m", "preflight.worker"]
+          env:
+            - name: PREFLIGHT_GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: preflight-github
+                  key: token
+                  optional: true
           envFrom:
             - configMapRef: {name: preflight}
             - secretRef: {name: preflight-database}
@@ -78,7 +85,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: web
-          image: preflight-workspace:0.2.0
+          image: preflight-workspace:0.3.0
           imagePullPolicy: Never
           command: ["nginx", "-g", "daemon off;"]
           volumeMounts:

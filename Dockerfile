@@ -5,6 +5,7 @@ WORKDIR /app
 
 COPY pyproject.toml ./
 COPY preflight ./preflight
+ARG PIP_INDEX_URL=https://pypi.org/simple
 RUN pip install --no-cache-dir .
 COPY alembic.ini ./
 COPY migrations ./migrations

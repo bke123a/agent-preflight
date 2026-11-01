@@ -44,6 +44,8 @@ class Observation(Base):
     checks: Mapped[list[str]] = mapped_column(JSONB)
     telemetry: Mapped[dict[str, Any]] = mapped_column(JSONB)
     changes: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    git_comparison: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    investigation: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -75,6 +77,7 @@ class Job(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     release_id: Mapped[UUID] = mapped_column(ForeignKey("releases.id"))
     action_id: Mapped[UUID | None] = mapped_column(ForeignKey("actions.id"), unique=True)
+    observation_id: Mapped[UUID | None] = mapped_column(ForeignKey("observations.id"), unique=True)
     kind: Mapped[str] = mapped_column(String(24))
     status: Mapped[str] = mapped_column(String(16))
     generation: Mapped[int]
