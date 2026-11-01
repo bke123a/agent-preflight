@@ -34,7 +34,7 @@ Docker Compose 运行三个内置发布案例和三个 A2A Agent，默认只监�
 
 首次接入可在目标配置中设置 `observe_only: true`。平台保存评估建议、指标和异常调查，业务团队从已有发布流程处理灰度。Helm 仅为该目标生成读取权限。已有待审批记录在观察模式下会失效，之前已送达 Argo 的动作仍可读取执行结果。退出观察模式后，已进入观察的新修订保留当时的绑定，建议从一次新发布开始授权执行。
 
-目标的 `scrape_max_age_seconds` 开启按 Pod 的采集校验，数值应大于 Prometheus 的抓取间隔并留出抖动余量。Prometheus 需将 Pod 名写入 `pod` 标签，Helm 会授予对应命名空间的 EndpointSlice 读取权限。评估会核对稳定与灰度 Service 中的就绪 Pod，在缺少健康且新鲜的采集目标时保持当前流量。
+目标的 `scrape_max_age_seconds` 开启按 Pod 的采集校验，数值应大于 Prometheus 的抓取间隔并留出抖动余量。Prometheus 需将 Pod 名写入 `pod` 标签，Helm 会授予对应命名空间的 EndpointSlice 读取权限。评估会核对两版 Service 中的就绪 Pod。每个 Pod 都需要健康的采集状态和新鲜的请求数、错误数、延迟直方图。错误数为零时也应暴露相应序列。
 
 在工作台的「灰度策略」里选择目标，再点「检查接入」。检查会读取 Rollout、ReplicaSet 和 Istio 路由。两版处于灰度暂停阶段时，还会验证监控采集。检查记录展示当前数据源状态，发布决策仍以正式评估的样本和策略为准。
 
