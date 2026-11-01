@@ -10,6 +10,7 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from test_workflow import decide, details, drain
 
 from preflight.api import create_app
 from preflight.config import Settings
@@ -18,7 +19,6 @@ from preflight.investigation.synthesis import Synthesizer
 from preflight.jobs import Worker
 from preflight.models import Observation, Release
 from preflight.worker import setup_checkpoints
-from tests.test_workflow import decide, details, drain
 
 
 def test_oidc_scopes_claims_and_actor_are_enforced(sessions, monkeypatch):
