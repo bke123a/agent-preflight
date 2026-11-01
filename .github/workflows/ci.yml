@@ -35,6 +35,7 @@ jobs:
       - run: pip install '.[dev]'
       - run: ruff check . && ruff format --check .
       - run: pytest
+      - run: python -m preflight.investigation.replay_eval
       - run: alembic check
 
   deployment:

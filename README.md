@@ -60,6 +60,12 @@ flowchart LR
 
 ## 导入与评测
 
+用同一条库存代码假设回放五种现场证据。两组案例有相同的灰度错误率，实际失败原因不同。其他案例覆盖灰度指标缺失、分组错误数和快照对不上、Prometheus 不可用。命令运行实际 LangGraph 和遥测验证逻辑，用固定假设和指标样本复现这些场景。每个案例同时检查查询次数和检查点复用。CI 使用同一命令。
+
+```bash
+python -m preflight.investigation.replay_eval
+```
+
 在有 PREFLIGHT_KNOWLEDGE_URL 的环境运行下列命令。用版本化 Markdown 描述事故症状、根因、验证和处置。评测包含相似故障、共享依赖、知识发布时间和缺少相关证据的情况。[事故文档样例](preflight/investigation/corpus/checkout-client-timeout.md)
 
 ```bash
