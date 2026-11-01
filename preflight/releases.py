@@ -6,7 +6,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preflight.domain import ActionStatus, JobKind, JobStatus, Policy, ReleaseStatus
-from preflight.models import Action, Bootstrap, Event, Job, Release, ReplayRollout
+from preflight.models import Action, Bootstrap, Event, Job, Observation, Release, ReplayRollout
 from preflight.scenarios import SCENARIOS, STAGE_WEIGHTS, Scenario
 
 
@@ -50,7 +50,7 @@ def set_status(db: Session, release: Release, status: ReleaseStatus) -> None:
     release.updated_at = db.scalar(select(func.clock_timestamp()))
 
 
-def create_release(db: Session, scenario: Scenario) -> Release:
+def create_release(db: Session, scenario: Scenario, actor: str = "system") -> Release:
     release = Release(
         scenario=scenario.key,
         service=scenario.service,
@@ -77,6 +77,7 @@ def create_release(db: Session, scenario: Scenario) -> Release:
         release,
         "release_created",
         f"检测到 {release.service} 灰度发布。",
+        actor,
         revision=release.canary_revision,
         weight=release.weight,
     )
@@ -94,7 +95,12 @@ def bootstrap(db: Session) -> None:
 
 
 def lock_release(db: Session, release_id: UUID) -> Release:
-    release = db.scalar(select(Release).where(Release.id == release_id).with_for_update())
+    release = db.scalar(
+        select(Release)
+        .where(Release.id == release_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if release is None:
         raise Missing("找不到这条发布记录。")
     return release
@@ -109,6 +115,7 @@ def decide_action(
     actor: str,
     note: str,
     validate_target=None,
+    evidence_version: str | None = None,
 ) -> Action:
     release = lock_release(db, release_id)
     action = db.get(Action, action_id)
@@ -128,6 +135,9 @@ def decide_action(
         or release.canary_revision != action.revision
     ):
         raise Conflict("发布阶段或版本已变化，请刷新审批。")
+    observation = db.get_one(Observation, observation_id)
+    if observation.evidence_version != evidence_version:
+        raise Conflict("调查证据已更新，请刷新后重新查看并确认。")
     if release.target and validate_target:
         validate_target(release, action)
 
@@ -138,7 +148,11 @@ def decide_action(
         action.status = ActionStatus.QUEUED
         set_status(db, release, ReleaseStatus.EXECUTING)
         enqueue(db, release, JobKind.EXECUTE, action)
-        message = "负责人批准中止灰度，动作已入队。"
+        message = (
+            "负责人批准中止灰度，动作已入队。"
+            if action.kind == "abort"
+            else "负责人批准推进灰度，动作已入队。"
+        )
     else:
         action.status = ActionStatus.REJECTED
         set_status(db, release, ReleaseStatus.PAUSED)
@@ -151,16 +165,18 @@ def decide_action(
         actor,
         action_id=str(action.id),
         observation_id=str(observation_id),
+        policy_version=release.policy["version"],
+        evidence_version=evidence_version,
         note=note,
     )
     return action
 
 
-def reassess(db: Session, release_id: UUID) -> Release:
+def reassess(db: Session, release_id: UUID, actor: str = "release-owner") -> Release:
     release = lock_release(db, release_id)
     if release.status != ReleaseStatus.PAUSED:
         raise Conflict("当前状态下无法重新采样。")
     set_status(db, release, ReleaseStatus.ANALYZING)
     enqueue(db, release, JobKind.ASSESS)
-    record(db, release, "assessment_requested", "值班人员请求重新采样。", "release-owner")
+    record(db, release, "assessment_requested", "值班人员请求重新采样。", actor)
     return release

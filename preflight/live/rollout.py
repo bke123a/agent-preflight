@@ -17,6 +17,9 @@ class ServiceTarget:
     container: str
     repository: str
     dependencies: tuple[str, ...] = ()
+    metrics_job: str = "checkout"
+    requests_metric: str = "checkout_requests_total"
+    latency_bucket_metric: str = "checkout_duration_seconds_bucket"
 
     @property
     def rollout(self) -> Resource:

@@ -38,6 +38,7 @@ ELIGIBLE = """
 SELECT DISTINCT ON (source) source, version, service, dependencies, expires_at
 FROM incident_documents
 WHERE available_at <= :as_of
+  AND (scope = '' OR scope = :scope)
 ORDER BY source, available_at DESC, version DESC
 """
 

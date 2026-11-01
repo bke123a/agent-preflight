@@ -80,7 +80,7 @@ def create_agent(
         supported_interfaces=[
             AgentInterface(url=url, protocol_binding="JSONRPC", protocol_version="1.0")
         ],
-        version="0.3.0",
+        version="1.0.0",
         capabilities=AgentCapabilities(),
         default_input_modes=[MEDIA],
         default_output_modes=[MEDIA],
@@ -131,7 +131,8 @@ class AgentClient:
                 not any(skill.id == role for skill in card.skills)
                 or not card.supported_interfaces
                 or any(
-                    urlsplit(item.url).netloc != urlsplit(url).netloc
+                    (urlsplit(item.url).scheme, urlsplit(item.url).netloc)
+                    != (urlsplit(url).scheme, urlsplit(url).netloc)
                     for item in card.supported_interfaces
                 )
             ):

@@ -53,6 +53,7 @@ export interface Observation {
   changes: { pull_request: string; title: string; path: string; revision: string; source: string; url?: string | null }[];
   git_comparison?: GitComparison | null;
   investigation?: Investigation | null;
+  evidence_version: string | null;
   created_at: string;
 }
 
@@ -62,6 +63,9 @@ export interface Investigation {
   follow_up: string[];
   findings: InvestigationFinding[];
   verification?: InvestigationFinding | null;
+  model_status?: "disabled" | "generated" | "unavailable";
+  synthesis?: string | null;
+  synthesis_citations?: InvestigationFinding["citations"];
 }
 
 export interface InvestigationFinding {
@@ -70,6 +74,7 @@ export interface InvestigationFinding {
   summary: string;
   task_id: string | null;
   elapsed_ms: number | null;
+  degraded?: boolean;
   citations: { title: string; reference: string; excerpt: string; version: string | null }[];
 }
 
@@ -106,6 +111,30 @@ export interface Policy {
   max_error_rate: number;
   max_error_delta: number;
   max_latency_ratio: number;
+  auto_promote: boolean;
+}
+
+export interface Identity { actor: string; grants: Record<string, string[]> }
+export function can(identity: Identity | undefined, permission: string, namespace: string, service: string) {
+  const scopes = ["*", namespace + "/*", namespace + "/" + service];
+  return identity?.grants[permission]?.some((scope) => scopes.includes(scope)) ?? false;
+}
+export interface Target { namespace: string; service: string; policy: Policy }
+export interface PolicyRevision { id: number; policy: Policy; actor: string; created_at: string }
+export interface IncidentDraft {
+  title: string;
+  symptoms: string;
+  cause: string;
+  verification: string;
+  resolution: string;
+  signals: string[];
+}
+export interface Incident {
+  revision: number;
+  author: string;
+  draft: IncidentDraft;
+  reviewer: string | null;
+  published_at: string | null;
 }
 
 export interface ReleaseDetail extends Release {
@@ -125,18 +154,36 @@ export interface Scenario {
 
 export type Decision = "approve" | "reject";
 
-async function request<T>(path: string, body?: object): Promise<T> {
-  const response = await fetch("/api/v1" + path, body === undefined ? undefined : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+let accessToken = "";
+export const setAccessToken = (token: string) => { accessToken = token; };
+
+async function request<T>(path: string, body?: object, plain = false): Promise<T> {
+  const headers = new Headers();
+  if (accessToken) headers.set("Authorization", "Bearer " + accessToken);
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+  const response = await fetch("/api/v1" + path, {
+    method: body === undefined ? "GET" : "POST", headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     throw new Error(typeof payload?.detail === "string" ? payload.detail : "请求未完成，请重试。");
   }
-  return response.json() as Promise<T>;
+  return (plain ? response.text() : response.json()) as Promise<T>;
 }
 
 export const api = {
+  authConfig: async () => {
+    const response = await fetch("/api/auth/config");
+    if (!response.ok) throw new Error("无法读取登录配置。");
+    return response.json() as Promise<{ enabled: boolean; issuer: string; client_id: string; scope: string; incident_reviews: boolean }>;
+  },
+  me: () => request<Identity>("/me"),
+  targets: () => request<Target[]>("/targets"),
+  policies: (target: Target) => request<{ default: Policy; revisions: PolicyRevision[] }>(
+    `/targets/${target.namespace}/${target.service}/policies`),
+  publishPolicy: (target: Target, policy: Policy) => request<PolicyRevision>(
+    `/targets/${target.namespace}/${target.service}/policies`, policy),
   health: () => fetch("/api/health").then((response) => {
     if (!response.ok) throw new Error("工作台暂时无法连接。");
     return response.json() as Promise<{ mode: "kubernetes" | "replay" }>;
@@ -146,9 +193,15 @@ export const api = {
   audit: () => request<AuditEntry[]>("/audit"),
   scenarios: () => request<Scenario[]>("/scenarios"),
   replay: (scenario: string) => request<Release>("/releases", { scenario }),
-  decide: (release: string, action: Action, decision: Decision, note: string) =>
+  decide: (release: string, action: Action, decision: Decision, note: string, evidenceVersion?: string | null) =>
     request<Action>("/releases/" + release + "/actions/" + action.id + "/decision", {
-      observation_id: action.observation_id, decision, note,
+      observation_id: action.observation_id, evidence_version: evidenceVersion, decision, note,
     }),
   reassess: (id: string) => request<Release>("/releases/" + id + "/reassess", {}),
+  citation: (release: string, observation: string, reference: string) => request<string>(
+    `/releases/${release}/observations/${observation}/citation?reference=${encodeURIComponent(reference)}`, undefined, true),
+  incident: (release: string) => request<Incident | null>(`/releases/${release}/incident`),
+  submitIncident: (release: string, draft: IncidentDraft) => request<Incident>(`/releases/${release}/incident`, draft),
+  publishIncident: (release: string, revision: number) => request<Incident>(
+    `/releases/${release}/incident/${revision}/publish`, {}),
 };

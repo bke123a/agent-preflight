@@ -106,16 +106,22 @@ def changes(request: InvestigationRequest) -> Finding:
 
 def history(request: InvestigationRequest, memory: IncidentMemory) -> Finding:
     end = request.telemetry.get("window_end")
+    diagnostics: dict = {}
     rows = memory.find(
         request.service,
         request.signals,
         as_of=available_time(end) if end else None,
         dependencies=request.dependencies,
+        scope=request.knowledge_scope,
+        diagnostics=diagnostics,
     )
+    fallback = diagnostics.get("mode") == "lexical_fallback"
     return Finding(
         role="history",
         state="done",
-        summary=f"找到 {len(rows)} 条相关历史案例。",
+        summary=f"找到 {len(rows)} 条相关历史案例。"
+        + ("向量查询暂不可用，已使用关键词。" if fallback else ""),
+        degraded=fallback,
         citations=[
             Citation(
                 title=row["title"],

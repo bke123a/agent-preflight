@@ -4,9 +4,11 @@ from importlib.resources import files
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 from preflight.database import connect
+from preflight.investigation import memory as memory_module
 from preflight.investigation.documents import parse_document
 from preflight.investigation.memory import IncidentMemory, RevisionConflict
 
@@ -81,3 +83,23 @@ def test_versioned_retrieval_obeys_availability_scope_and_expiry(memory):
     )
     assert any(hit["source"] == source for hit in shared)
     assert not memory.find(service, signals, as_of=datetime(2026, 4, 1, tzinfo=UTC))
+
+
+def test_hybrid_recovers_from_vector_sql_failure(memory, monkeypatch):
+    source = f"checkout-{uuid4().hex}"
+    service = f"service-{uuid4().hex}"
+    document = parse_document(
+        example().replace("checkout-client-timeout", source).replace("checkout-api", service)
+    )
+    with memory.sessions.begin() as db:
+        memory.store(db, document, f"checkout/{service}")
+    monkeypatch.setattr(memory_module, "VECTOR", text("SELECT nonexistent_column"))
+    diagnostics = {}
+    assert [
+        hit["source"]
+        for hit in memory.find(
+            service, ["payment_timeout"], scope=f"checkout/{service}", diagnostics=diagnostics
+        )
+    ] == [source]
+    assert diagnostics == {"mode": "lexical_fallback"}
+    assert memory.find(service, ["payment_timeout"], scope=f"other/{service}") == []

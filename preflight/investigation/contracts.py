@@ -11,6 +11,7 @@ class InvestigationRequest(BaseModel):
     release_id: UUID
     observation_id: UUID
     service: str
+    knowledge_scope: str = ""
     stable_revision: str
     canary_revision: str
     telemetry: dict
@@ -37,6 +38,7 @@ class Finding(BaseModel):
     follow_up: list[str] = Field(default_factory=list)
     task_id: str | None = None
     elapsed_ms: int | None = None
+    degraded: bool = False
 
 
 class Investigation(BaseModel):
@@ -45,3 +47,6 @@ class Investigation(BaseModel):
     follow_up: list[str]
     assessment: str
     verification: Finding | None = None
+    model_status: Literal["disabled", "generated", "unavailable"] = "disabled"
+    synthesis: str | None = None
+    synthesis_citations: list[Citation] = Field(default_factory=list)

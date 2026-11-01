@@ -1,0 +1,12 @@
+apiVersion: 1
+datasources:
+  - name: Preflight traces
+    uid: preflight-tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+  - name: Preflight metrics
+    uid: preflight-prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090

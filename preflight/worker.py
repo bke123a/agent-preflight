@@ -2,9 +2,10 @@ import logging
 import signal
 from contextlib import ExitStack
 from threading import Event
-from time import monotonic
+from time import monotonic, sleep
 
 from langgraph.checkpoint.postgres import PostgresSaver
+from psycopg import OperationalError
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from sqlalchemy.engine import make_url
@@ -14,31 +15,53 @@ from preflight.config import Settings
 from preflight.database import connect
 from preflight.investigation.a2a import AgentClient
 from preflight.investigation.graph import InvestigationFlow
+from preflight.investigation.synthesis import Synthesizer
 from preflight.investigation.tracing import configure_tracing
 from preflight.jobs import Worker
-from preflight.live.discovery import configured_target, safe_sync
+from preflight.live.discovery import safe_sync
 from preflight.live.github import GitHub
 from preflight.live.kube import Kubernetes
-from preflight.live.rollout import Argo
+from preflight.live.targets import Rollouts, configured_targets
 from preflight.live.telemetry import Prometheus
 
 logger = logging.getLogger(__name__)
+
+
+def setup_checkpoints(dsn: str) -> None:
+    # A waiter closes its transaction before sleeping so migration DDL can complete.
+    while True:
+        try:
+            with PostgresSaver.from_conn_string(dsn) as store:
+                cursor = store.conn.execute("SELECT pg_try_advisory_lock(43290719) AS acquired")
+                if cursor.fetchone()["acquired"]:
+                    store.setup()
+                    return
+        except OperationalError as error:
+            logger.warning("Checkpoint database is unavailable: %s", type(error).__name__)
+        sleep(1)
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     settings = Settings()
     sessions = connect(settings.database_url)
-    kube = prometheus = argo = github = None
+    kube = prometheus = rollouts = github = None
+    targets = {}
     resources = ExitStack()
     investigation = None
+    configure_tracing("preflight-worker")
     if settings.investigations_enabled:
-        configure_tracing("preflight-worker")
+        synthesizer = None
+        if bool(settings.model_url) != bool(settings.model_name):
+            raise ValueError("Model URL and name must be configured together")
+        if settings.model_url:
+            synthesizer = Synthesizer(
+                settings.model_url, settings.model_name, settings.model_token.get_secret_value()
+            )
+            resources.callback(synthesizer.close)
         url = make_url(settings.database_url).set(drivername="postgresql")
         dsn = url.render_as_string(hide_password=False)
-        with PostgresSaver.from_conn_string(dsn) as setup:
-            setup.conn.execute("SELECT pg_advisory_lock(43290719)")
-            setup.setup()
+        setup_checkpoints(dsn)
         pool = resources.enter_context(
             ConnectionPool(
                 dsn,
@@ -58,6 +81,7 @@ def main() -> None:
                 }
             ),
             PostgresSaver(pool),
+            synthesizer,
         )
     if settings.kubernetes_enabled:
         kube = Kubernetes(
@@ -65,13 +89,14 @@ def main() -> None:
             settings.kubernetes_credentials,
             settings.cluster_timeout_seconds,
         )
-        argo = Argo(kube, configured_target(settings))
+        targets = configured_targets(settings)
+        rollouts = Rollouts.connect(kube, targets)
         prometheus = Prometheus(settings.prometheus_url, settings.cluster_timeout_seconds)
         github = GitHub(settings.github_token.get_secret_value(), settings.github_timeout_seconds)
     worker = Worker(
         sessions,
         settings.job_lease_seconds,
-        argo,
+        rollouts,
         prometheus,
         settings.sample_seconds,
         github,
@@ -89,8 +114,9 @@ def main() -> None:
     try:
         while not stopping.is_set():
             try:
-                if argo and monotonic() >= next_sync:
-                    safe_sync(sessions, argo, settings.sample_seconds)
+                if rollouts and monotonic() >= next_sync:
+                    for key, argo in rollouts.clients.items():
+                        safe_sync(sessions, argo, settings.sample_seconds, targets[key].policy)
                     next_sync = monotonic() + settings.discovery_interval_seconds
                 if worker.run_once():
                     continue

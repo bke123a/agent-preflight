@@ -5,22 +5,25 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { api } from "./api";
+import { api, can } from "./api";
 import type { Decision, Release, ReleaseDetail as ReleaseRecord } from "./api";
 import { dateTime } from "./presentation";
 import { ReleaseDetail, StatusBadge } from "./ReleaseDetail";
+import { Policies } from "./Policies";
 
-type View = "releases" | "approvals" | "audit";
+type View = "releases" | "approvals" | "audit" | "policies";
 type Filter = "all" | "active" | "finished";
 const viewInfo = {
   releases: { label: "发布总览", description: "查看灰度进度、版本指标与发布决策。" },
   approvals: { label: "审批收件箱", description: "复核证据并处理当前等待确认的灰度发布。" },
   audit: { label: "审计记录", description: "查看最近的发布、审批与执行记录。" },
+  policies: { label: "灰度策略", description: "为各服务发布新策略版本，策略从下一次灰度开始生效。" },
 };
 const navigation = [
   { view: "releases", icon: LayoutGrid },
   { view: "approvals", icon: ClipboardCheck },
   { view: "audit", icon: History },
+  { view: "policies", icon: ShieldCheck },
 ] as const;
 const filters = [
   ["all", "全部"], ["active", "进行中"], ["finished", "已结束"],
@@ -46,15 +49,16 @@ function ApprovalDialog({
 }: { release: ReleaseRecord; decision: Decision; onClose: () => void; onSuccess: () => void }) {
   const [note, setNote] = useState("");
   const mutation = useMutation({
-    mutationFn: () => api.decide(release.id, release.action!, decision, note),
+    mutationFn: () => api.decide(release.id, release.action!, decision, note, release.observation?.evidence_version),
     onSuccess,
   });
   const approving = decision === "approve";
+  const promoting = release.action?.kind === "promote";
   return (
-    <Modal title={approving ? "批准中止灰度" : "维持当前灰度"} onClose={onClose}>
+    <Modal title={approving ? (promoting ? "批准继续放量" : "批准中止灰度") : "维持当前灰度"} onClose={onClose}>
       <form onSubmit={(event) => { event.preventDefault(); mutation.mutate(); }}>
         <p className="muted">{release.service} · {release.weight}% 灰度 · 证据 {release.observation?.id.slice(0, 8)}</p>
-        <p>{approving ? (release.source === "kubernetes" ? "批准后，Argo 将中止灰度并恢复稳定版流量。" :
+        <p>{approving ? (promoting ? "批准后将推进一个灰度阶段。" : release.source === "kubernetes" ? "批准后，Argo 将中止灰度并恢复稳定版流量。" :
           "批准后，沙箱流量将回到稳定版。") : "流量将维持在当前阶段，可以稍后重新采样。"}</p>
         <label className="note-label">审批备注（可选）
           <textarea value={note} maxLength={500} onChange={(event) => setNote(event.target.value)} rows={3} />
@@ -101,7 +105,7 @@ function ReplayDialog({ onClose, onSuccess }: { onClose: () => void; onSuccess: 
   );
 }
 
-export function App() {
+export function App({ signOut, incidentReviews }: { signOut?: () => Promise<void>; incidentReviews: boolean }) {
   const cache = useQueryClient();
   const [view, setView] = useState<View>("releases");
   const [filter, setFilter] = useState<Filter>("all");
@@ -110,6 +114,7 @@ export function App() {
   const [approval, setApproval] = useState<{ release: ReleaseRecord; decision: Decision } | null>(null);
   const health = useQuery({ queryKey: ["health"], queryFn: api.health });
   const live = health.data?.mode === "kubernetes";
+  const identity = useQuery({ queryKey: ["identity"], queryFn: api.me });
   const recent = useQuery({ queryKey: ["releases"], queryFn: () => api.releases(), refetchInterval: 2500 });
   const inbox = useQuery({ queryKey: ["inbox"], queryFn: () => api.releases("approval"), refetchInterval: 2500 });
   const audit = useQuery({ queryKey: ["audit"], queryFn: api.audit, enabled: view === "audit", refetchInterval: 2500 });
@@ -124,7 +129,7 @@ export function App() {
     (filtered.find((release) => release.status === "approval") || filtered[0])?.id ?? null;
   const detail = useQuery({
     queryKey: ["release", focusedId], queryFn: () => api.release(focusedId!),
-    enabled: Boolean(focusedId) && view !== "audit", refetchInterval: 1500,
+    enabled: Boolean(focusedId) && (view === "releases" || view === "approvals"), refetchInterval: 1500,
   });
 
   function refreshData() {
@@ -143,7 +148,7 @@ export function App() {
         <div className="sidebar-body">
           <div className="nav-label">工作区</div>
           <nav aria-label="工作区">
-            {navigation.map(({ view: item, icon: Icon }) => (
+            {navigation.filter(({ view: item }) => item !== "policies" || live).map(({ view: item, icon: Icon }) => (
               <button key={item} className={item === view ? "nav-item active" : "nav-item"}
                 type="button" aria-current={item === view ? "page" : undefined} onClick={() => setView(item)}>
                 <Icon size={18} /><span>{viewInfo[item].label}</span>
@@ -154,8 +159,8 @@ export function App() {
         </div>
         <div className="sidebar-footer">
           <div className="sandbox-icon"><FlaskConical size={17} /></div>
-          <div><strong>{live ? "本地 Kubernetes" : "本地沙箱"}</strong>
-            <small>{live ? "集群模式 · v0.3" : "回放模式"}</small></div>
+          <div><strong>{live ? "Kubernetes" : "本地沙箱"}</strong>
+            <small>{live ? "集群模式 · v1.0" : "回放模式"}</small></div>
         </div>
       </aside>
 
@@ -166,7 +171,8 @@ export function App() {
             <span className={"connection" + (recent.isError ? " disconnected" : "")}><i />
               {recent.isError ? "连接异常" : recent.isPending ? "正在连接" : "API 已连接"}
             </span>
-            <span className="avatar" title="沙箱发布负责人" aria-label="沙箱发布负责人">AP</span>
+            {signOut ? <button className="button outline" title={identity.data?.actor} onClick={() => void signOut()}>退出登录</button> :
+              <span className="avatar" title={identity.data?.actor}>AP</span>}
           </div>
         </header>
         <div className="workspace">
@@ -176,7 +182,7 @@ export function App() {
               <button className="button primary" onClick={() => setReplayOpen(true)}><Play size={15} />回放场景</button>}
           </div>
 
-          {view === "audit" ? (
+          {view === "policies" ? <Policies identity={identity.data} /> : view === "audit" ? (
             <section className="panel audit-panel">
               {audit.isError && <p className="inline-error" role="alert">{errorMessage(audit.error)}</p>}
               {audit.isPending && <p className="muted">正在读取审计记录…</p>}
@@ -221,6 +227,10 @@ export function App() {
               {detail.isError && !detail.data ?
                 <section className="panel empty" role="alert"><CircleAlert size={23} />{errorMessage(detail.error)}</section> :
                 detail.data ? <ReleaseDetail key={detail.data.id} release={detail.data}
+                  canApprove={can(identity.data, "approve", detail.data.environment, detail.data.service)}
+                  canOperate={can(identity.data, "operate", detail.data.environment, detail.data.service)}
+                  canReview={can(identity.data, "review", detail.data.environment, detail.data.service)}
+                  incidentReviews={incidentReviews}
                   onDecision={(decision) => setApproval({ release: detail.data, decision })}
                   onReassess={() => resample.mutate(detail.data.id)}
                   reassessing={resample.isPending}

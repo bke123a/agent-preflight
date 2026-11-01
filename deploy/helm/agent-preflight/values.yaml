@@ -1,0 +1,36 @@
+images:
+  backend: ghcr.io/bke123a/agent-preflight/backend:1.0.0
+  web: ghcr.io/bke123a/agent-preflight/web:1.0.0
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+replicas:
+  api: 2
+  worker: 2
+  web: 2
+  agent: 2
+
+secrets:
+  # Required keys PREFLIGHT_DATABASE_URL and PREFLIGHT_KNOWLEDGE_URL respectively.
+  database: preflight-database
+  knowledge: preflight-knowledge
+  worker: ""
+
+allowDemoIdentity: false
+oidc:
+  issuer: ""
+  audience: ""
+  jwksUrl: ""
+  clientId: ""
+  scope: openid profile
+  grants: {}
+
+prometheusUrl: http://prometheus.monitoring.svc:9090
+otlpEndpoint: ""
+jobLeaseSeconds: 30
+sampleSeconds: 35
+targets: []
+
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {memory: 512Mi}

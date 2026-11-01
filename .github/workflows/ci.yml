@@ -37,6 +37,16 @@ jobs:
       - run: pytest
       - run: alembic check
 
+  deployment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - run: helm lint deploy/helm/agent-preflight -f deploy/helm/values.example.yaml
+      - run: helm template preflight deploy/helm/agent-preflight -f deploy/helm/values.example.yaml --kube-version 1.32.2
+
   browser:
     runs-on: ubuntu-latest
     steps:
@@ -49,7 +59,8 @@ jobs:
       - run: npm ci && npx playwright install --with-deps chromium
         working-directory: web
       - run: docker compose config --quiet
-      - run: docker compose up -d --build --wait --wait-timeout 120
+      - run: docker compose build api web
+      - run: docker compose up -d --wait --wait-timeout 120
       - run: npm run test:e2e
         working-directory: web
       - if: failure()

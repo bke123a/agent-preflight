@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import UUID, uuid4
 
+from opentelemetry import trace
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -21,7 +22,7 @@ from preflight.investigation.contracts import InvestigationRequest
 from preflight.investigation.graph import InvestigationFlow
 from preflight.live.github import GitHub
 from preflight.live.kube import DependencyUnavailable
-from preflight.live.rollout import Argo
+from preflight.live.targets import Rollouts
 from preflight.live.telemetry import Assessment, Prometheus
 from preflight.models import Action, Job, Observation
 from preflight.releases import enqueue, lock_release, record, set_status
@@ -86,7 +87,7 @@ class Worker:
         self,
         sessions: sessionmaker[Session],
         lease_seconds: int,
-        argo: Argo | None = None,
+        rollouts: Rollouts | None = None,
         prometheus: Prometheus | None = None,
         sample_seconds: int = 35,
         github: GitHub | None = None,
@@ -95,7 +96,7 @@ class Worker:
         self.sessions = sessions
         self.publisher = ReplayPublisher(sessions)
         self.lease_seconds = lease_seconds
-        self.argo = argo
+        self.rollouts = rollouts
         self.prometheus = prometheus
         self.sample_seconds = sample_seconds
         self.github = github
@@ -123,16 +124,24 @@ class Worker:
                 if prepared is None:
                     return
                 command, may_apply = prepared
-                publisher = self.argo if command.binding else self.publisher
-                if publisher is None:
-                    raise DependencyUnavailable("Argo integration is disabled")
-                receipt = publisher.receipt(command)
-                if receipt is None and may_apply:
-                    receipt = publisher.apply(command)
+                with trace.get_tracer(__name__).start_as_current_span("release.execute") as span:
+                    span.set_attribute("preflight.release_id", str(command.release_id))
+                    span.set_attribute("preflight.action_id", str(command.id))
+                    if command.binding and self.rollouts is None:
+                        raise DependencyUnavailable("Argo integration is disabled")
+                    publisher = (
+                        self.rollouts.for_binding(command.binding)
+                        if command.binding
+                        else self.publisher
+                    )
+                    receipt = publisher.receipt(command)
+                    if receipt is None and may_apply:
+                        receipt = publisher.apply(command)
+                    trace_id = format(span.get_span_context().trace_id, "032x")
                 if receipt is None:
                     self.fail(claim, "等待发布控制器确认动作。", retryable=bool(command.binding))
                 else:
-                    self.confirm(claim, receipt)
+                    self.confirm(claim, receipt, trace_id)
         except RolloutChanged:
             self.fail(claim, "目标发布版本或阶段已变化，动作需要人工核实。", retryable=False)
         except Exception:
@@ -230,11 +239,12 @@ class Worker:
             if decision.outcome == Outcome.INSUFFICIENT:
                 set_status(db, release, ReleaseStatus.PAUSED)
             else:
-                requires_approval = decision.outcome == Outcome.REGRESSION
+                regression = decision.outcome == Outcome.REGRESSION
+                requires_approval = regression or not policy.auto_promote
                 action = Action(
                     release_id=release.id,
                     observation_id=observation.id,
-                    kind=ActionKind.ABORT if requires_approval else ActionKind.PROMOTE,
+                    kind=ActionKind.ABORT if regression else ActionKind.PROMOTE,
                     status=ActionStatus.PENDING if requires_approval else ActionStatus.QUEUED,
                     revision=release.canary_revision,
                     expected_generation=release.generation,
@@ -245,7 +255,7 @@ class Worker:
                 if requires_approval:
                     set_status(db, release, ReleaseStatus.APPROVAL)
                     record(db, release, "approval_requested", "已暂停继续放量，等待负责人审批。")
-                    if release.target and self.investigation:
+                    if regression and self.investigation:
                         db.add(
                             Job(
                                 release_id=release.id,
@@ -259,7 +269,14 @@ class Worker:
                 else:
                     set_status(db, release, ReleaseStatus.EXECUTING)
                     enqueue(db, release, JobKind.EXECUTE, action)
-                    record(db, release, "policy_approved", "发布策略批准推进一个灰度阶段。")
+                    record(
+                        db,
+                        release,
+                        "policy_approved",
+                        "发布策略批准推进一个灰度阶段。",
+                        policy_version=policy.version,
+                        observation_id=str(observation.id),
+                    )
             finish_job(job)
 
     def investigate(self, claim: Claim) -> None:
@@ -276,6 +293,7 @@ class Worker:
                 release_id=release.id,
                 observation_id=observation.id,
                 service=release.service,
+                knowledge_scope=f"{release.environment}/{release.service}",
                 stable_revision=release.stable_revision,
                 canary_revision=release.canary_revision,
                 dependencies=(release.target or {}).get("dependencies", []),
@@ -344,7 +362,7 @@ class Worker:
             )
             return command, job.attempts <= MAX_ATTEMPTS
 
-    def confirm(self, claim: Claim, receipt: Applied) -> None:
+    def confirm(self, claim: Claim, receipt: Applied, trace_id: str | None = None) -> None:
         with self.sessions.begin() as db:
             job = owned_job(db, claim)
             if job is None:
@@ -387,6 +405,7 @@ class Worker:
                 action_id=str(action.id),
                 weight=receipt.weight,
                 attempt=job.attempts,
+                trace_id=trace_id,
             )
 
     def fail(self, claim: Claim, reason: str, *, retryable: bool = True) -> None:

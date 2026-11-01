@@ -1,4 +1,6 @@
+import json
 from datetime import datetime
+from hashlib import sha256
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -47,6 +49,13 @@ class Observation(Base):
     git_comparison: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     investigation: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    @property
+    def evidence_version(self) -> str | None:
+        if self.investigation is None:
+            return None
+        content = json.dumps(self.investigation, sort_keys=True, separators=(",", ":"))
+        return sha256(content.encode()).hexdigest()
 
 
 class Action(Base):
@@ -126,3 +135,15 @@ class Bootstrap(Base):
     __tablename__ = "bootstrap"
 
     key: Mapped[str] = mapped_column(String(40), primary_key=True)
+
+
+class PolicyRevision(Base):
+    __tablename__ = "policy_revisions"
+    __table_args__ = (Index("ix_policy_target_revision", "namespace", "service", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    namespace: Mapped[str] = mapped_column(String(40))
+    service: Mapped[str] = mapped_column(String(80))
+    policy: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

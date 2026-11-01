@@ -23,3 +23,32 @@
   signals: [canary_latency, shared_dependency]
   query: 上游商品依赖
   expected: [catalog-dependency-latency@1]
+- name: Same timeout symptom with two competing causes
+  service: checkout-api
+  as_of: 2026-11-30T21:00:00+08:00
+  signals: [canary_errors, payment_timeout, shared_dependency]
+  dependencies: [payment-provider]
+  query: 支付超时 504 两个版本 同支付渠道
+  expected: [checkout-client-timeout@1, checkout-provider-latency@1]
+- name: Payment report belongs to another service with a declared shared dependency
+  service: billing-api
+  as_of: 2026-11-30T21:00:00+08:00
+  signals: [canary_latency, shared_dependency]
+  dependencies: [payment-provider]
+  query: 支付渠道处理时间
+  expected: [checkout-provider-latency@1]
+- name: Matching symptoms before the reports were published
+  service: checkout-api
+  as_of: 2025-01-01T00:00:00Z
+  signals: [canary_errors, payment_timeout]
+  expected: []
+- name: Unrelated service without the dependency
+  service: billing-api
+  as_of: 2026-11-30T21:00:00+08:00
+  signals: [canary_errors, payment_timeout]
+  expected: []
+- name: Unseen error code without a matching report
+  service: checkout-api
+  as_of: 2026-11-30T21:00:00+08:00
+  query: EDB_ZX19PQ
+  expected: []
