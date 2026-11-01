@@ -18,6 +18,7 @@ oidc:
 targets:
   - namespace: checkout
     observe_only: true
+    scrape_max_age_seconds: 30
     name: checkout-api
     route: checkout
     stable_service: checkout-stable

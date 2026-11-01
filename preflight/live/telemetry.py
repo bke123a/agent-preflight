@@ -48,7 +48,9 @@ class Prometheus:
         except (httpx.HTTPError, ValueError, KeyError) as error:
             raise DependencyUnavailable("Prometheus 查询暂时不可用。") from error
 
-    def observe(self, target: dict, policy: Policy) -> Assessment:
+    def observe(
+        self, target: dict, policy: Policy, *, serving_pods: dict[str, set[str]] | None = None
+    ) -> Assessment:
         end = datetime.now(UTC).timestamp()
         pause = datetime.fromisoformat(target["paused_at"]).timestamp()
         if end - pause < policy.minimum_observation_seconds:
@@ -80,6 +82,10 @@ class Prometheus:
         if not all(re.fullmatch(METRIC, metric) for metric in (requests, buckets)):
             raise ValueError("Invalid rollout metric name")
         labels = f'job={job},namespace="{namespace}",rollout_hash=~"{"|".join(sorted(hashes))}"'
+        if serving_pods is not None:
+            pods = serving_pods["stable"] | serving_pods["canary"]
+            pod_pattern = "|".join(re.escape(pod) for pod in sorted(pods))
+            labels += f",pod=~{json.dumps(pod_pattern or 'a^', ensure_ascii=False)}"
         totals = f"sum by (rollout_hash) (increase({requests}{{{labels}}}[{window}s]))"
         errors = (
             f'sum by (rollout_hash) (increase({requests}{{{labels},result="error"}}[{window}s]))'
@@ -122,6 +128,8 @@ class Prometheus:
                 series = trend_task.result()
             stable, canary = (cohort(target[key]["hash"], results) for key in ("stable", "canary"))
             issue = collection_issue(hashes, results)
+            if serving_pods is not None:
+                issue = self.scrape_issue(target, serving_pods, labels=labels, end=end) or issue
         except DependencyUnavailable:
             stable = canary = Cohort(requests=0, errors=0, p95_ms=0)
             issue = "Prometheus 无法返回完整指标，保持当前灰度。"
@@ -144,6 +152,32 @@ class Prometheus:
             collection_issue=issue,
         )
         return Assessment(stable, canary, telemetry, revision_changes(target), issue)
+
+    def scrape_issue(
+        self, target: dict, expected: dict[str, set[str]], *, labels: str, end: float
+    ) -> str | None:
+        maximum_age = target["scrape_max_age_seconds"]
+        query = (
+            f"min by (rollout_hash,pod) ((up{{{labels}}} == bool 1) * "
+            f"(time() - timestamp(up{{{labels}}}) <= bool {maximum_age}))"
+        )
+        result = self.request("query", query=query, time=end)
+        fresh: dict[str, set[str]] = {}
+        for row in result:
+            series = row["metric"]
+            if series.get("pod") and float(row["value"][1]) == 1:
+                fresh.setdefault(series["rollout_hash"], set()).add(series["pod"])
+        gaps = []
+        for cohort, pods in expected.items():
+            revision = target[cohort]["hash"]
+            cohort_name = "稳定版" if cohort == "stable" else "灰度版"
+            if not pods:
+                gaps.append(f"{cohort_name}没有就绪的服务端点")
+                continue
+            missing = pods - fresh.get(revision, set())
+            if missing:
+                gaps.append(f"{cohort_name}缺少 {len(missing)}/{len(pods)} 个 Pod 的新鲜指标")
+        return "；".join(gaps) if gaps else None
 
 
 def values(items: list[dict]) -> dict[str, float]:

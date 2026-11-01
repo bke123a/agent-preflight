@@ -28,6 +28,11 @@ rules:
     resources: ["virtualservices"]
     resourceNames: [{{ $target.route | quote }}]
     verbs: ["get"]
+  {{- if $target.scrape_max_age_seconds }}
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list"]
+  {{- end }}
 {{- else }}
   - apiGroups: ["argoproj.io"]
     resources: ["rollouts/status"]

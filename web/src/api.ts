@@ -134,6 +134,7 @@ export function can(identity: Identity | undefined, permission: string, namespac
   return identity?.grants[permission]?.some((scope) => scopes.includes(scope)) ?? false;
 }
 export interface Target { namespace: string; service: string; policy: Policy; observe_only?: boolean }
+export interface TargetCheck { name: string; status: "passed" | "pending" | "failed"; detail: string }
 export interface PolicyRevision { id: number; policy: Policy; actor: string; created_at: string }
 export interface IncidentDraft {
   title: string;
@@ -195,6 +196,8 @@ export const api = {
   },
   me: () => request<Identity>("/me"),
   targets: () => request<Target[]>("/targets"),
+  targetChecks: (target: Target) => request<TargetCheck[]>(
+    `/targets/${target.namespace}/${target.service}/checks`),
   policies: (target: Target) => request<{ default: Policy; revisions: PolicyRevision[] }>(
     `/targets/${target.namespace}/${target.service}/policies`),
   publishPolicy: (target: Target, policy: Policy) => request<PolicyRevision>(
