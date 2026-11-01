@@ -17,6 +17,7 @@ oidc:
 
 targets:
   - namespace: checkout
+    observe_only: true
     name: checkout-api
     route: checkout
     stable_service: checkout-stable

@@ -58,6 +58,7 @@ export function Policies({ identity }: { identity?: Identity }) {
         </select>
       </label>
       <h2>当前策略 {selected.policy.version}</h2>
+      {selected.observe_only && <p className="muted">该目标处于只读观察模式。</p>}
       <PolicyEditor key={key(selected) + "/" + selected.policy.version} target={selected} policy={selected.policy}
         editable={can(identity, "configure", selected.namespace, selected.service)} />
       {history.isError && <p role="alert">{history.error.message}</p>}

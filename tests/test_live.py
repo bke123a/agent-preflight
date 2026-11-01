@@ -2,6 +2,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
+
 from preflight.domain import ActionKind, Policy
 from preflight.live.kube import DependencyUnavailable, PatchConflict
 from preflight.live.rollout import Argo, Revision, ServiceTarget, Stage
@@ -121,3 +123,16 @@ def test_observation_time_gate_avoids_sampling_early(monkeypatch):
         assert "45 秒" in result.unavailable
     finally:
         prometheus.close()
+
+
+@pytest.mark.parametrize("configured_read_only", [False, True])
+def test_argo_rejects_write_when_target_or_release_is_read_only(configured_read_only):
+    target, _, command = live_command(ActionKind.ABORT)
+    kube = FakeKubernetes()
+    argo = Argo(kube, replace(target, observe_only=configured_read_only))
+    command = replace(
+        command, binding={**command.binding, "observe_only": not configured_read_only}
+    )
+    with pytest.raises(RolloutChanged, match="只读"):
+        argo.apply(command)
+    assert not kube.patches

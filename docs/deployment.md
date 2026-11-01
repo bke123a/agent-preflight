@@ -32,6 +32,8 @@ Docker Compose 运行三个内置发布案例和三个 A2A Agent，默认只监�
 
 下一次发现新修订时复制最新策略。已进入灰度的修订继续使用发现时的策略。策略的 minimum_observation_seconds 控制每一阶灰度的最短观察时长，minimum_requests 控制每个版本的最少请求量。kind 默认允许自动放量，Helm 接入示例要求每次放量经过人工批准。
 
+首次接入可在目标配置中设置 `observe_only: true`。平台保存评估建议、指标和异常调查，业务团队从已有发布流程处理灰度。Helm 仅为该目标生成读取权限。已有待审批记录在观察模式下会失效，之前已送达 Argo 的动作仍可读取执行结果。退出观察模式后，已进入观察的新修订保留当时的绑定，建议从一次新发布开始授权执行。
+
 ## 追踪与指标
 
     docker compose -f compose.yaml -f compose.observe.yaml up -d --wait

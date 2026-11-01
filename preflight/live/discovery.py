@@ -68,6 +68,15 @@ def sync_rollout(
         return
     if release.status in (*TERMINAL, ReleaseStatus.EXECUTING):
         return
+    if target.observe_only and release.status == ReleaseStatus.APPROVAL:
+        for action in db.scalars(
+            select(Action).where(
+                Action.release_id == release.id, Action.status == ActionStatus.PENDING
+            )
+        ):
+            action.status = ActionStatus.SUPERSEDED
+        set_status(db, release, ReleaseStatus.PAUSED)
+        record(db, release, "observation_only", "目标已切换为只读观察，原审批已失效。")
     if stage.complete or (stage.aborted and stage.weight == 0):
         release.weight = 100 if stage.complete else 0
         set_status(db, release, ReleaseStatus.PROMOTED if stage.complete else ReleaseStatus.ABORTED)

@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, Query, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
@@ -88,6 +88,8 @@ def create_app(
         if rollouts is None:
             raise DependencyUnavailable("集群连接未配置。")
         argo = rollouts.for_binding(release.target)
+        if argo.target.observe_only or release.target.get("observe_only", False):
+            raise HTTPException(403, "该发布目标处于只读观察模式。")
         try:
             stage = argo.read()
         except TargetMissing as error:
@@ -170,6 +172,7 @@ def create_app(
             {
                 "namespace": namespace,
                 "service": service,
+                "observe_only": item.observe_only,
                 "policy": active_policy(db, namespace, service, item.policy),
             }
             for (namespace, service), item in targets.items()
@@ -261,8 +264,13 @@ def create_app(
         events = db.scalars(
             select(Event).where(Event.release_id == release_id).order_by(Event.id.desc()).limit(80)
         )
+        current_target = targets.get((release.environment, release.service))
         return ReleaseDetail(
             **ReleaseItem.model_validate(release).model_dump(),
+            observe_only=bool(
+                (release.target or {}).get("observe_only")
+                or (release.target and current_target and current_target.observe_only)
+            ),
             policy=release.policy,
             observation=observations[0] if observations else None,
             observations=observations,

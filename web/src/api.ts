@@ -133,7 +133,7 @@ export function can(identity: Identity | undefined, permission: string, namespac
   const scopes = ["*", namespace + "/*", namespace + "/" + service];
   return identity?.grants[permission]?.some((scope) => scopes.includes(scope)) ?? false;
 }
-export interface Target { namespace: string; service: string; policy: Policy }
+export interface Target { namespace: string; service: string; policy: Policy; observe_only?: boolean }
 export interface PolicyRevision { id: number; policy: Policy; actor: string; created_at: string }
 export interface IncidentDraft {
   title: string;
@@ -152,6 +152,7 @@ export interface Incident {
 }
 
 export interface ReleaseDetail extends Release {
+  observe_only?: boolean;
   policy: Policy;
   observation: Observation | null;
   observations?: Observation[];
