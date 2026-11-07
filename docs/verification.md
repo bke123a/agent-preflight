@@ -10,7 +10,7 @@
 | A04 丢失动作回执 | PostgreSQL 集成测试终止已经执行沙箱放量的进程，再由另一 Worker 接手。接手方读取回执，同一审批只推进一次。真实 Argo 场景验证了条件更新和结果确认。 |
 | A05 审批并发和失效 | 数据库测试覆盖并发提交只生成一条执行任务、调查补齐后旧审批返回 409、OIDC 签名与服务授权。kind 中部署更新的修订后，旧审批返回 409。 |
 | A06 降级 | 停止 kind 历史 Agent。遥测和变更正常返回，历史标记不可用，灰度保持 10%。人工中止后恢复历史 Agent。后端测试通过模拟向量 SQL 错误和模型错误响应验证降级。 |
-| A07 数据库主备 | 在三节点 kind 集群安装 CloudNativePG 1.28.1，部署三实例同步复制集群，验证 3/3 实例健康和主库选举。应用层故障脚本另外验证了主库停止后的审批重试、Worker 回执接管和幂等确认。生产 Service 重定向、备份恢复和业务数据恢复时间仍需按组织拓扑验收。 |
+| A07 数据库主备 | 在三节点 kind 集群部署 CloudNativePG 1.28.1 同步复制。删除主库 Pod 后自动切换到备库，原读写 Service 在一次演练中约 4.42 秒后重新写入，切换前提交的探测记录仍可读取。应用层故障脚本另行验证审批重试和 Worker 幂等确认。 |
 | A08 RAG | 以九个合成案例对照全文、哈希向量和混合检索，包含六个正例和三个无匹配负例。单 Agent 与多 Agent 的大样本对照仍待补充。 |
 | A09 部署 | 通过 Alembic 迁移检查、前端构建和 Helm 校验。Helm 在独立命名空间用本地镜像和演示身份实际部署了 API、Worker、Web 和三个 Agent。 |
 | 观测 | Tempo 通过同一个 Trace ID 返回 Worker、三个远程 Agent 和知识检索的 span。Prometheus 查询返回实际采集的任务队列年龄。 |
@@ -46,6 +46,7 @@
 ## 复现
 
     python scripts/kind_demo.py smoke
+    python scripts/kind_demo.py smoke --continuous
     python scripts/kind_demo.py resilience
     python -m scripts.database_failover
 
@@ -55,7 +56,11 @@
 
 故障脚本在独立 Docker 网络创建 PostgreSQL 17 主库和同步备库。API 写入审批，Worker 执行沙箱动作后保留未确认的任务。停止主库时，审批接口返回 HTTP 503。手动提升备库后，API 重试同一个审批，Worker 用已复制的执行回执恢复任务。实际检查只有一个执行任务、一份回执和一条确认事件。本地一次演练从开始停止主库到重试成功用时 5.78 秒，包括容器操作和接口的失败等待。GitHub CI 运行同一脚本。
 
-这项测试覆盖应用连接、审批重试与 Worker 回执恢复。CloudNativePG 的多节点自动提升、Service 重定向和生产恢复时长需在实际部署拓扑中验收。
+另在三个 kind 节点上部署仓库的 CloudNativePG 示例。通过 `preflight-business-rw` 写入一条记录，删除当前主库 Pod，等待主库从 `preflight-business-1` 自动换到 `preflight-business-2`，再用同一个 Service 写入并读回两条记录。备份恢复和生产环境恢复时间仍需按实际部署拓扑验收。
+
+### 连续灰度
+
+`smoke --continuous` 先验证故障中止和失效审批，再为健康版本发布连续两次达标的策略。在本地 kind 集群，10% 和 50% 两个阶段各记录两份互不重叠的达标快照。中止后 90 次请求全部到旧版，将健康版放量到 100% 后 90 次请求全部到新版。GitHub Actions 在独立集群运行同一套验收。
 
     python -m preflight.investigation.knowledge_cli import preflight/investigation/corpus/checkout-client-timeout.md preflight/investigation/corpus/checkout-provider-latency.md preflight/investigation/corpus/checkout-cold-cache.md preflight/investigation/corpus/catalog-dependency-latency.md
     python -m preflight.investigation.knowledge_cli evaluate examples/knowledge/retrieval-cases.yaml --top-k 2
