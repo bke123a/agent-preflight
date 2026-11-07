@@ -47,8 +47,15 @@
 
     python scripts/kind_demo.py smoke
     python scripts/kind_demo.py resilience
+    python -m scripts.database_failover
 
 运行以上命令会创建测试修订。resilience 会重启该演练环境的 Worker 并临时关闭历史 Agent。复现检索时，在 pgvector 环境导入内置文档，再执行 evaluate。
+
+### PostgreSQL 故障恢复
+
+故障脚本在独立 Docker 网络创建 PostgreSQL 17 主库和同步备库。API 写入审批，Worker 执行沙箱动作后保留未确认的任务。停止主库时，审批接口返回 HTTP 503。手动提升备库后，API 重试同一个审批，Worker 用已复制的执行回执恢复任务。实际检查只有一个执行任务、一份回执和一条确认事件。本地一次演练从开始停止主库到重试成功用时 5.78 秒，包括容器操作和接口的失败等待。GitHub CI 运行同一脚本。
+
+这项测试覆盖应用连接、审批重试与 Worker 回执恢复。CloudNativePG 的多节点自动提升、Service 重定向和生产恢复时长需在实际部署拓扑中验收。
 
     python -m preflight.investigation.knowledge_cli import preflight/investigation/corpus/checkout-client-timeout.md preflight/investigation/corpus/checkout-provider-latency.md preflight/investigation/corpus/checkout-cold-cache.md preflight/investigation/corpus/catalog-dependency-latency.md
     python -m preflight.investigation.knowledge_cli evaluate examples/knowledge/retrieval-cases.yaml --top-k 2

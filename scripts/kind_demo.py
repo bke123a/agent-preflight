@@ -6,6 +6,7 @@ import os
 import subprocess
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
@@ -379,7 +380,42 @@ def probe(expected):
     return False
 
 
-def smoke():
+def verify_promotion_windows(release):
+    observations = {item["id"]: item for item in release["observations"]}
+    policy_approvals = [
+        event["details"]["observation_id"]
+        for event in reversed(release["events"])
+        if event["kind"] == "policy_approved"
+    ]
+    evidence = []
+    for weight in (10, 50):
+        stage = [item for item in observations.values() if item["weight"] == weight]
+        completed = [
+            item["telemetry"]["promotion_progress"]
+            for item in stage
+            if item["telemetry"].get("promotion_progress", {}).get("passed") == 2
+        ]
+        if len(completed) != 1:
+            raise RuntimeError(f"Expected one completed pair of observations at {weight}%")
+        first, second = (observations[key] for key in completed[0]["observations"])
+        first_end = datetime.fromisoformat(first["telemetry"]["window_end"])
+        second_start = datetime.fromisoformat(second["telemetry"]["window_start"])
+        if (
+            first["weight"] != weight
+            or second["weight"] != weight
+            or first["outcome"] != "pass"
+            or second["outcome"] != "pass"
+            or first_end > second_start
+            or first["telemetry"]["promotion_progress"]["passed"] != 1
+        ):
+            raise RuntimeError(f"Invalid promotion evidence at {weight}%")
+        evidence.append(second["id"])
+        print(f"Independent observations at {weight}%: {first['id']}, {second['id']}")
+    if policy_approvals != evidence:
+        raise RuntimeError(f"Promotion decisions did not use the final windows: {policy_approvals}")
+
+
+def smoke(*, continuous=False):
     rollout = get("-n", "checkout", "get", "rollout", "checkout-api")
     stable = rollout["status"]["stableRS"]
     replica = get("-n", "checkout", "get", "replicaset", f"checkout-api-{stable}")
@@ -418,6 +454,22 @@ def smoke():
     stale = wait_for(lambda: settled(known, "approval"), "approval to invalidate")
     known.add(stale["id"])
     next_version = "v1" if stable_version == "v2-healthy" else "v2-healthy"
+    if continuous:
+        policy_path = "/targets/checkout/checkout-api/policies"
+        policies = call(policy_path)
+        previous = (
+            policies["revisions"][0]["policy"] if policies["revisions"] else policies["default"]
+        )
+        call(
+            policy_path,
+            {
+                **previous,
+                "version": f"smoke-{uuid4().hex[:12]}",
+                "window_minutes": 1,
+                "consecutive_passes": 2,
+                "auto_promote": True,
+            },
+        )
     publish(next_version)
     try:
         decide(stale)
@@ -430,7 +482,9 @@ def smoke():
     wait_for(
         lambda: call(f"/releases/{stale['id']}")["status"] == "superseded", "superseded release"
     )
-    healthy = wait_for(lambda: settled(known, "promoted"), "healthy promotion")
+    healthy = wait_for(
+        lambda: settled(known, "promoted"), "healthy promotion", timeout=420 if continuous else 150
+    )
     confirmations = [
         event["details"]["weight"]
         for event in healthy["events"]
@@ -438,6 +492,8 @@ def smoke():
     ]
     if confirmations != [100, 50]:
         raise RuntimeError(f"Expected exactly two promotions: {confirmations}")
+    if continuous:
+        verify_promotion_windows(healthy)
     wait_for(lambda: probe(next_version), "Envoy to route to the new stable version", timeout=35)
     print("Kind smoke passed: abort, supersession, and promotion.", flush=True)
 
@@ -489,7 +545,8 @@ def main():
     setup.add_argument("--reuse-images", action="store_true", help="Use existing local images")
     start = commands.add_parser("publish")
     start.add_argument("version", choices=VERSIONS)
-    commands.add_parser("smoke")
+    smoke_command = commands.add_parser("smoke")
+    smoke_command.add_argument("--continuous", action="store_true")
     commands.add_parser("resilience")
     args = parser.parse_args()
     if args.command == "up":
@@ -497,7 +554,7 @@ def main():
     elif args.command == "publish":
         publish(args.version)
     elif args.command == "smoke":
-        smoke()
+        smoke(continuous=args.continuous)
     else:
         resilience()
 
