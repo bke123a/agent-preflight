@@ -1,15 +1,18 @@
 import os
 from datetime import UTC, datetime
 from importlib.resources import files
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import yaml
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 from preflight.database import connect
 from preflight.investigation import memory as memory_module
 from preflight.investigation.documents import parse_document
+from preflight.investigation.evaluation import EvaluationCase, evaluate
 from preflight.investigation.memory import IncidentMemory, RevisionConflict
 
 
@@ -97,7 +100,7 @@ def test_hybrid_recovers_from_vector_sql_failure(memory, monkeypatch):
     )
     with memory.sessions.begin() as db:
         memory.store(db, document, f"checkout/{service}")
-    monkeypatch.setattr(memory_module, "VECTOR", text("SELECT nonexistent_column"))
+    monkeypatch.setattr(memory_module, "GROUNDED_VECTOR", text("SELECT nonexistent_column"))
     diagnostics = {}
     assert [
         hit["source"]
@@ -107,3 +110,19 @@ def test_hybrid_recovers_from_vector_sql_failure(memory, monkeypatch):
     ] == [source]
     assert diagnostics == {"mode": "lexical_fallback"}
     assert memory.find(service, ["payment_timeout"], scope=f"other/{service}") == []
+
+
+def test_bilingual_benchmark_checks_recall_negative_cases_and_citations(memory):
+    benchmark = Path(__file__).resolve().parents[1] / "examples" / "knowledge"
+    memory.import_documents(
+        [parse_document(path.read_text("utf-8")) for path in (benchmark / "benchmark").glob("*.md")]
+    )
+    cases = [
+        EvaluationCase.model_validate(case)
+        for case in yaml.safe_load((benchmark / "bilingual-cases.yaml").read_text("utf-8"))
+    ]
+    modes = evaluate(memory, cases, 2)["modes"]
+    assert modes["hybrid"]["recall_at_k"] >= 0.875
+    assert modes["hybrid"]["recall_at_k"] > modes["hybrid_baseline"]["recall_at_k"]
+    assert modes["hybrid"]["negative_false_positive_rate"] == 0
+    assert modes["hybrid"]["citation_accuracy"] == 1

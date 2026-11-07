@@ -7,7 +7,7 @@ from preflight.investigation.contracts import Signal
 from preflight.investigation.memory import IncidentMemory
 from preflight.investigation.search import SearchMode
 
-MODES: tuple[SearchMode, ...] = ("lexical", "vector", "hybrid")
+MODES: tuple[SearchMode, ...] = ("lexical", "vector", "hybrid_baseline", "hybrid")
 
 
 class EvaluationCase(BaseModel):
@@ -17,6 +17,7 @@ class EvaluationCase(BaseModel):
     signals: list[Signal] = Field(default_factory=list)
     dependencies: list[str] = Field(default_factory=list)
     query: str = ""
+    scope: str = ""
     expected: list[str]
 
 
@@ -37,6 +38,7 @@ def evaluate(memory: IncidentMemory, cases: list[EvaluationCase], top_k: int) ->
                 query=case.query,
                 mode=mode,
                 top_k=top_k,
+                scope=case.scope,
             )
             elapsed_ms = round((perf_counter() - started) * 1000, 2)
             returned = [f"{row['source']}@{row['version']}" for row in hits]
@@ -62,6 +64,7 @@ def evaluate(memory: IncidentMemory, cases: list[EvaluationCase], top_k: int) ->
                     "citations": citations,
                     "recall": len(matched) / len(set(case.expected)) if case.expected else None,
                     "reciprocal_rank": (1 / first if first else 0.0) if case.expected else None,
+                    "precision": len(matched) / len(returned) if returned else 0.0,
                     "false_positive": bool(hits) if not case.expected else None,
                     "elapsed_ms": elapsed_ms,
                 }
@@ -72,6 +75,7 @@ def evaluate(memory: IncidentMemory, cases: list[EvaluationCase], top_k: int) ->
         report[mode] = {
             "recall_at_k": mean(row["recall"] for row in positives) if positives else None,
             "mrr": mean(row["reciprocal_rank"] for row in positives) if positives else None,
+            "precision_at_k": mean(row["precision"] for row in positives) if positives else None,
             "negative_false_positive_rate": (
                 mean(row["false_positive"] for row in negatives) if negatives else None
             ),
