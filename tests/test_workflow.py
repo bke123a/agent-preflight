@@ -75,6 +75,27 @@ def test_all_three_replays_follow_observed_policy(client, sessions):
     assert regression["action"]["observation_id"] == regression["observation"]["id"]
 
 
+def test_policy_preview_reuses_snapshot_without_changing_approval(client, sessions):
+    drain(Worker(sessions, 15))
+    release = details(client, "checkout-regression")
+    observation = release["observation"]
+    path = f"/api/v1/releases/{release['id']}/observations/{observation['id']}/policy-preview"
+    thresholds = {
+        "minimum_requests": 1,
+        "max_error_rate": 100,
+        "max_error_delta": 100,
+        "max_latency_ratio": 100,
+    }
+    result = client.post(path, json=thresholds)
+    assert result.status_code == 200
+    assert result.json()["recorded_outcome"] == "regression"
+    assert result.json()["candidate"]["outcome"] == "pass"
+    assert client.post(path, json={**thresholds, "auto_promote": True}).status_code == 422
+    other = details(client, "inventory-low-traffic")
+    assert client.post(path.replace(release["id"], other["id"]), json=thresholds).status_code == 404
+    assert details(client, "checkout-regression") == release
+
+
 def test_approval_is_idempotent_under_concurrency(client, sessions):
     drain(Worker(sessions, 15))
     regression = details(client, "checkout-regression")
