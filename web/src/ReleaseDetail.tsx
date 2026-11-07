@@ -163,6 +163,9 @@ export function ReleaseDetail({
         </label>
       )}
       {observation ? <>
+        {observation.telemetry.promotion_progress && (
+          <p className="muted">连续达标窗口 {observation.telemetry.promotion_progress.passed} / {observation.telemetry.promotion_progress.required}</p>
+        )}
         {observation.telemetry.collection_issue ? <p className="inline-error">{observation.telemetry.collection_issue}</p> :
           <MetricCards observation={observation} />}
         <section className="panel chart-panel">

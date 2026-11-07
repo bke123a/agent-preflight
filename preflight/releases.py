@@ -50,6 +50,8 @@ def enqueue_assessment(db: Session, release: Release, sample_seconds: int) -> No
     if release.target:
         policy = Policy.model_validate(release.policy)
         delay = max(sample_seconds, policy.minimum_observation_seconds)
+        if policy.consecutive_passes > 1:
+            delay = max(delay, policy.window_minutes * 60)
     enqueue(db, release, JobKind.ASSESS, delay=timedelta(seconds=delay))
 
 

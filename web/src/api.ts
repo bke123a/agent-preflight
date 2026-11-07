@@ -35,6 +35,7 @@ export interface Cohort {
 }
 
 export interface Telemetry {
+  promotion_progress?: { passed: number; required: number };
   source: string;
   window_minutes: number;
   stable: Cohort;
@@ -118,6 +119,7 @@ export interface Action {
 }
 
 export interface Policy {
+  consecutive_passes: number;
   version: string;
   window_minutes: number;
   minimum_requests: number;

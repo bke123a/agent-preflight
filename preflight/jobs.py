@@ -22,6 +22,7 @@ from preflight.investigation.contracts import InvestigationRequest, MetricsScope
 from preflight.investigation.graph import InvestigationFlow
 from preflight.live.github import GitHub
 from preflight.live.kube import DependencyUnavailable
+from preflight.live.promotion import promotion_progress
 from preflight.live.targets import Rollouts
 from preflight.live.telemetry import Assessment, Prometheus
 from preflight.models import Action, Job, Observation
@@ -220,14 +221,44 @@ class Worker:
                     reason=assessment.unavailable,
                     checks=["检查新旧版本采集目标和 Prometheus 可用性后重新采样。"],
                 )
+            target = release.target or {}
+            telemetry = assessment.telemetry
+            progress = None
+            observation_id = uuid4()
+            if target and policy.consecutive_passes > 1:
+                previous = db.scalar(
+                    select(Observation.telemetry)
+                    .where(
+                        Observation.release_id == release.id,
+                        Observation.generation == release.generation,
+                    )
+                    .order_by(Observation.created_at.desc(), Observation.id.desc())
+                    .limit(1)
+                )
+                progress = promotion_progress(
+                    policy,
+                    decision.outcome,
+                    telemetry,
+                    target["paused_at"],
+                    (previous or {}).get("promotion_progress"),
+                    observation_id,
+                )
+                telemetry = {
+                    **telemetry,
+                    "promotion_progress": {
+                        **progress.model_dump(mode="json"),
+                        "passed": progress.passed,
+                    },
+                }
             observation = Observation(
+                id=observation_id,
                 release_id=release.id,
                 weight=release.weight,
                 generation=release.generation,
                 outcome=decision.outcome,
                 reason=decision.reason,
                 checks=decision.checks,
-                telemetry=assessment.telemetry,
+                telemetry=telemetry,
                 changes=assessment.changes,
                 git_comparison=(
                     assessment.git_comparison.model_dump(mode="json")
@@ -259,13 +290,29 @@ class Worker:
                         weight=release.weight,
                     )
                 )
-            target = release.target or {}
             argo = (
                 self.rollouts.clients.get((release.environment, release.service))
                 if self.rollouts
                 else None
             )
-            if target.get("observe_only") or (argo and argo.target.observe_only):
+            observe_only = target.get("observe_only") or (argo and argo.target.observe_only)
+            collecting = (
+                progress is not None
+                and decision.outcome == Outcome.PASS
+                and progress.passed < progress.required
+            )
+            if collecting:
+                enqueue_assessment(db, release, self.sample_seconds)
+                record(
+                    db,
+                    release,
+                    "promotion_waiting",
+                    "等待后续独立观察窗口。",
+                    passed=progress.passed,
+                    required=progress.required,
+                    observation_id=str(observation.id),
+                )
+            elif observe_only:
                 set_status(db, release, ReleaseStatus.PAUSED)
                 record(
                     db,

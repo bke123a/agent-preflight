@@ -54,6 +54,7 @@ class Policy(BaseModel):
     window_minutes: int = Field(default=15, gt=0)
     minimum_observation_seconds: int = Field(default=0, ge=0, le=3600)
     minimum_requests: int = Field(default=200, gt=0)
+    consecutive_passes: int = Field(default=1, ge=1, le=10)
     max_error_rate: float = Field(default=2.0, gt=0, le=100)
     max_error_delta: float = Field(default=1.0, gt=0, le=100)
     max_latency_ratio: float = Field(default=1.5, gt=1)

@@ -8,6 +8,7 @@ const thresholds = [
   ["window_minutes", "观察窗口（分钟）", 1, 1],
   ["minimum_observation_seconds", "最短观察时长（秒）", 1, 0],
   ["minimum_requests", "每个版本的最少请求量", 1],
+  ["consecutive_passes", "连续达标窗口数", 1],
   ["max_error_rate", "新版最高错误率（%）", 0.01],
   ["max_error_delta", "新旧错误率最大差值（百分点）", 0.01],
   ["max_latency_ratio", "最大 P95 延迟倍数", 0.01],
