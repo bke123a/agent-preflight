@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { api, can } from "./api";
 import type { Identity, Policy, Target } from "./api";
@@ -74,12 +75,14 @@ export function Policies({ identity }: { identity?: Identity }) {
     {targets.isPending && <p>正在读取灰度服务…</p>}
     {targets.data?.length === 0 && <p>当前账号没有可见的灰度服务。</p>}
     {selected && <>
-      <label className="snapshot-picker">灰度服务
-        <select value={key(selected)} onChange={(event) => setSelection(event.target.value)}>
-          {targets.data?.map((target) => <option key={key(target)}>{key(target)}</option>)}
-        </select>
-      </label>
-      <h2>当前策略 {selected.policy.version}</h2>
+      <div className="policy-heading">
+        <h2><ShieldCheck size={18} />当前策略 <code>{selected.policy.version}</code></h2>
+        <label className="snapshot-picker">灰度服务
+          <select value={key(selected)} onChange={(event) => setSelection(event.target.value)}>
+            {targets.data?.map((target) => <option key={key(target)}>{key(target)}</option>)}
+          </select>
+        </label>
+      </div>
       {selected.observe_only && <p className="muted">该目标处于只读观察模式。</p>}
       <TargetChecks target={selected} />
       <PolicyEditor key={key(selected) + "/" + selected.policy.version} target={selected} policy={selected.policy}

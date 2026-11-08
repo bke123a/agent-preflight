@@ -1,5 +1,5 @@
 import {
-  Activity, ArrowDownRight, ArrowUpRight, Check, CircleAlert, Clock3, CodeXml, FileText,
+  Activity, ArrowDownRight, ArrowUpRight, CircleAlert, Clock3, CodeXml, FileText,
   GitCommitHorizontal, GitPullRequest, Layers, ListChecks, RefreshCw, ShieldAlert, ShieldCheck,
 } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
@@ -17,16 +17,16 @@ export function StatusBadge({ status }: { status: ReleaseRecord["status"] }) {
   return <span className={"status " + tone}><i />{label}</span>;
 }
 
-function StageProgress({ weight, stopped }: { weight: number; stopped: boolean }) {
-  const steps = [10, 50, 100];
+function TrafficSplit({ weight }: { weight: number }) {
   return (
-    <div className="stage-track" aria-label={"当前灰度流量 " + weight + "%"}>
-      {steps.map((step) => (
-        <div key={step} className={"stage" + (weight > step ? " done" : "") + (weight === step ? " current" : "")}>
-          <span className="stage-node">{weight >= step && !stopped ? <Check size={12} /> : null}</span>
-          <span>{step}%{step === weight ? " · 当前" : ""}</span>
-        </div>
-      ))}
+    <div className="traffic-split">
+      <div className="traffic-labels">
+        <span>灰度版 <strong>{weight}%</strong></span>
+        <span>稳定版 <strong>{100 - weight}%</strong></span>
+      </div>
+      <div className="traffic-track" aria-hidden="true">
+        <span style={{ width: weight + "%" }} />
+      </div>
     </div>
   );
 }
@@ -102,7 +102,7 @@ export function ReleaseDetail({
       <section className="release-overview panel">
         <div className="release-heading">
           <div className="release-symbol"><GitCommitHorizontal size={23} /></div>
-          <div><h2>{release.service}</h2>
+          <div className="release-identity"><h2>{release.service}</h2>
             <div className="revision-line"><span>{release.environment}</span><span aria-hidden="true">/</span>
               <code title="稳定版">{release.stable_revision}</code><span aria-hidden="true">→</span>
               <code title="灰度版">{release.canary_revision}</code>
@@ -110,15 +110,15 @@ export function ReleaseDetail({
           </div>
           <StatusBadge status={release.status} />
         </div>
-        <div className="progress-row"><div className="progress-meta"><span>灰度流量</span>
-          <strong>{release.weight}<small>%</small></strong></div>
-          <StageProgress weight={release.weight} stopped={release.status === "aborted"} />
-        </div>
+        <TrafficSplit weight={release.weight} />
       </section>
       {pending && !release.observe_only && (
         <section className="approval-callout">
           <div className="callout-icon"><ShieldAlert size={21} /></div>
-          <div className="callout-copy"><h3>{promoting ? "等待批准继续放量" : "建议中止灰度"}</h3><p>{latest?.checks[0] ?? latest?.reason} 当前流量保持在 {release.weight}%。</p></div>
+          <div className="callout-copy">
+            <h3>{promoting ? "等待批准继续放量" : "建议中止灰度"}</h3>
+            <p>{latest?.reason} 当前流量保持在 {release.weight}%。</p>
+          </div>
           {canApprove && <div className="callout-actions">
             <button className="button subtle" onClick={() => onDecision("reject")}>维持当前</button>
             <button className={"button " + (promoting ? "primary" : "danger")} onClick={() => onDecision("approve")}>{promoting ? "批准放量" : "批准中止"}</button>
@@ -152,8 +152,9 @@ export function ReleaseDetail({
         </section>
       )}
       {error && <p className="inline-error" role="alert">{error}</p>}
-      {snapshots.length > 1 && (
-        <label className="snapshot-picker">指标快照
+      <div className="telemetry-heading">
+        <h3>观测指标</h3>
+        {snapshots.length > 1 && <label className="snapshot-picker">指标快照
           <select value={observation?.id === latest?.id ? "" : observation?.id ?? ""}
             onChange={(event) => setSnapshotId(event.target.value)}>
             <option value="">最新快照</option>
@@ -161,8 +162,8 @@ export function ReleaseDetail({
               <option key={item.id} value={item.id}>{item.weight}% 灰度 · {dateTime(item.created_at)}</option>
             ))}
           </select>
-        </label>
-      )}
+        </label>}
+      </div>
       {observation ? <>
         {observation.telemetry.promotion_progress && (
           <p className="muted">连续达标窗口 {observation.telemetry.promotion_progress.passed} / {observation.telemetry.promotion_progress.required}</p>
@@ -179,28 +180,30 @@ export function ReleaseDetail({
           </Suspense> : <p className="empty">此观察窗口暂无可绘制的指标。</p>}
         </section>
       </> : <div className="panel empty panel-loading"><Activity size={22} /><p>正在等待第一份指标快照</p></div>}
-      {observation?.investigation && <InvestigationPanel result={observation.investigation}
-        release={release.id} observation={observation.id} canReadOriginal={incidentReviews} />}
       <div className="detail-bottom">
-        <section className="panel evidence">
-          <div className="section-heading"><h3><ListChecks size={16} /> 发布证据</h3></div>
-          {observation ? <>
-            <div className="evidence-meta"><span><ShieldCheck size={16} /> 策略判断</span><code>{policy.version}</code></div>
-            <ul className="checks">{observation.checks.map((check) => <li key={check}>{check}</li>)}</ul>
-            <PolicyPreview key={observation.id} release={release.id} observation={observation.id} policy={policy} />
-            {observation.changes.map((change) => (
-              <div className="change" key={change.path}>
-                <div className="evidence-meta"><span><GitPullRequest size={16} /> 版本变更</span>
-                  {(change.pull_request || change.revision) && <code>{change.pull_request || change.revision.slice(0, 8)}</code>}
+        <div className="detail-evidence-stack">
+          {observation?.investigation && <InvestigationPanel result={observation.investigation}
+            release={release.id} observation={observation.id} canReadOriginal={incidentReviews} />}
+          <section className="panel evidence">
+            <div className="section-heading"><h3><ListChecks size={16} /> 发布证据</h3></div>
+            {observation ? <>
+              <div className="evidence-meta"><span><ShieldCheck size={16} /> 策略判断</span><code>{policy.version}</code></div>
+              <ul className="checks">{observation.checks.map((check) => <li key={check}>{check}</li>)}</ul>
+              <PolicyPreview key={observation.id} release={release.id} observation={observation.id} policy={policy} />
+              {observation.changes.map((change) => (
+                <div className="change" key={change.path}>
+                  <div className="evidence-meta"><span><GitPullRequest size={16} /> 版本变更</span>
+                    {(change.pull_request || change.revision) && <code>{change.pull_request || change.revision.slice(0, 8)}</code>}
+                  </div>
+                  <p>{change.title}</p><small><CodeXml size={13} />{change.path}</small>
+                  {change.url && <p><a href={change.url} target="_blank" rel="noreferrer">比较 GitHub 提交</a></p>}
                 </div>
-                <p>{change.title}</p><small><CodeXml size={13} />{change.path}</small>
-                {change.url && <p><a href={change.url} target="_blank" rel="noreferrer">比较 GitHub 提交</a></p>}
-              </div>
-            ))}
-            {observation.git_comparison && <SourceChanges evidence={observation.git_comparison} />}
-            <footer><FileText size={14} /> 快照 {observation.id.slice(0, 8)} · {dateTime(observation.created_at)}</footer>
-          </> : <p className="muted">指标评估完成后在此显示。</p>}
-        </section>
+              ))}
+              {observation.git_comparison && <SourceChanges evidence={observation.git_comparison} />}
+              <footer><FileText size={14} /> 快照 {observation.id.slice(0, 8)} · {dateTime(observation.created_at)}</footer>
+            </> : <p className="muted">指标评估完成后在此显示。</p>}
+          </section>
+        </div>
         <section className="panel timeline-panel">
           <div className="section-heading"><h3><Clock3 size={16} /> 执行时间线</h3></div>
           <Timeline events={release.events} />

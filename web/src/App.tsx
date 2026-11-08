@@ -17,7 +17,7 @@ type View = "releases" | "approvals" | "audit" | "policies" | "knowledge" | "pub
 type Filter = "all" | "active" | "finished";
 const viewInfo = {
   releases: { label: "发布总览", description: "查看灰度进度、版本指标与发布决策。" },
-  approvals: { label: "审批收件箱", description: "复核证据并处理当前等待确认的灰度发布。" },
+  approvals: { label: "审批收件箱", description: "复核证据并处理等待确认的灰度发布。" },
   audit: { label: "审计记录", description: "查看最近的发布、审批与执行记录。" },
   policies: { label: "灰度策略", description: "为各服务发布新策略版本，策略从下一次灰度开始生效。" },
   knowledge: { label: "事故知识库", description: "管理事故报告，并验证历史 Agent 能检索到哪些证据。" },
@@ -169,7 +169,7 @@ export function App({ signOut, incidentReviews }: { signOut?: () => Promise<void
         <div className="sidebar-footer">
           <div className="sandbox-icon"><FlaskConical size={17} /></div>
           <div><strong>{live ? "Kubernetes" : "本地沙箱"}</strong>
-            <small>{live ? "集群模式 · v1.0" : "回放模式"}</small></div>
+            <small>{live ? "集群模式" : "回放模式"}</small></div>
         </div>
       </aside>
 
@@ -187,6 +187,8 @@ export function App({ signOut, incidentReviews }: { signOut?: () => Promise<void
         <div className="workspace">
           <div className="page-title">
             <div><h1>{currentView.label}</h1><p>{currentView.description}</p></div>
+            {view === "releases" && live &&
+              <button className="button primary" onClick={() => setView("publishing")}><Play size={15} />发布新版本</button>}
             {health.data?.mode === "replay" &&
               <button className="button primary" onClick={() => setReplayOpen(true)}><Play size={15} />回放场景</button>}
           </div>
@@ -196,8 +198,10 @@ export function App({ signOut, incidentReviews }: { signOut?: () => Promise<void
           }} /> : view === "knowledge" ? <Knowledge identity={identity.data} /> :
            view === "policies" ? <Policies identity={identity.data} /> : view === "audit" ? (
             <section className="panel audit-panel">
+              <div className="panel-heading"><h2><History size={18} />事件记录</h2></div>
               {audit.isError && <p className="inline-error" role="alert">{errorMessage(audit.error)}</p>}
               {audit.isPending && <p className="muted">正在读取审计记录…</p>}
+              {audit.data?.length === 0 && <p className="empty">暂无审计记录</p>}
               {audit.data?.map((event) => (
                 <button type="button" className="audit-row" key={event.id} onClick={() => {
                   setView("releases"); setFilter("all"); setSelectedId(event.release_id);

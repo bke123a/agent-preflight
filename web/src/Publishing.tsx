@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Box, GitBranch, History } from "lucide-react";
 import { useState } from "react";
 import { api, type PublishTarget } from "./api";
 import { dateTime } from "./presentation";
@@ -9,8 +10,8 @@ export function Publishing({ openRelease }: { openRelease: (id: string) => void 
   const key = (target: PublishTarget) => `${target.namespace}/${target.service}`;
   const target = targets.data?.find((item) => key(item) === scope) ??
     targets.data?.find((item) => !item.unavailable) ?? targets.data?.[0];
-  return <>
-    <section className="panel audit-panel knowledge-tools">
+  return <div className="publishing-workspace">
+    <section className="panel audit-panel knowledge-tools publishing-target">
       {targets.isPending && <p>正在读取已接入服务…</p>}
       {targets.error && <p role="alert">{targets.error.message}</p>}
       {targets.data?.length === 0 && <p>当前没有可查看的已接入服务。</p>}
@@ -24,7 +25,7 @@ export function Publishing({ openRelease }: { openRelease: (id: string) => void 
       {target?.unavailable && <p className="muted" role="status">{target.unavailable}</p>}
     </section>
     {target && !target.unavailable && <PublishForm key={key(target)} target={target} openRelease={openRelease} />}
-  </>;
+  </div>;
 }
 
 function PublishForm({ target, openRelease }: { target: PublishTarget; openRelease: (id: string) => void }) {
@@ -50,12 +51,13 @@ function PublishForm({ target, openRelease }: { target: PublishTarget; openRelea
   const candidate = data?.images.find((entry) => entry.image === image);
   return <div className="knowledge-layout">
     <section className="panel audit-panel knowledge-tools">
-      <h2>核对版本</h2>
+      <div className="panel-heading"><h2><GitBranch size={18} />核对版本</h2></div>
       {preview.error && <p className="inline-error" role="alert">{preview.error.message}</p>}
       {preview.isPending && <p>正在读取 Rollout…</p>}
       {data && <>
-        <div className="change"><strong>当前稳定版</strong>
-          <pre className="knowledge-original">{data.stable?.image ?? "待确认"}</pre>
+        <div className="stable-image">
+          <span><Box size={16} />当前稳定版</span>
+          <code>{data.stable?.image ?? "待确认"}</code>
           {data.stable?.commit && <small>Git {data.stable.commit}</small>}
         </div>
         <label>候选镜像
@@ -92,7 +94,7 @@ function PublishForm({ target, openRelease }: { target: PublishTarget; openRelea
       {submit.isSuccess && <p role="status">Rollout 已更新。灰度进入采样后，可从发布记录打开评估。</p>}
     </section>
     <section className="panel audit-panel" aria-label="发布记录">
-      <h2>发布记录</h2>
+      <div className="panel-heading"><h2><History size={18} />发布记录</h2></div>
       {history.isPending && <p>正在读取记录…</p>}
       {history.error && <p className="inline-error" role="alert">{history.error.message}</p>}
       {history.data?.length === 0 && <p className="muted">暂无页面发布记录。</p>}

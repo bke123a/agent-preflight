@@ -28,28 +28,28 @@ export function ErrorChart({ telemetry }: { telemetry: Telemetry }) {
         type: "category", boundaryGap: false,
         data: points.map((point) => point.minutes_ago ? "−" + point.minutes_ago + "m" : "0m"),
         axisLine: { show: false }, axisTick: { show: false },
-        axisLabel: { color: "#757387", interval: 1, showMinLabel: true, showMaxLabel: true },
+        axisLabel: { color: "#53637a", interval: 1, showMinLabel: true, showMaxLabel: true },
       },
       yAxis: {
         type: "value", min: 0, minInterval: 0.1, splitNumber: 4,
-        axisLabel: { formatter: "{value}%", color: "#757387" },
-        splitLine: { lineStyle: { color: "#eeedf4", type: "dashed" } },
+        axisLabel: { formatter: "{value}%", color: "#53637a" },
+        splitLine: { lineStyle: { color: "#dee7f2", type: "dashed" } },
       },
       series: [
         {
           name: "灰度版", type: "line", smooth: 0.25, showSymbol: false,
           data: points.map((point) => point.canary),
-          lineStyle: { width: 2.5, color: "#7656e6" }, itemStyle: { color: "#7656e6" },
+          lineStyle: { width: 2.5, color: "#2563eb" }, itemStyle: { color: "#2563eb" },
           areaStyle: { color: {
             type: "linear", x: 0, y: 0, x2: 0, y2: 1,
-            colorStops: [{ offset: 0, color: "#efe7ff" }, { offset: 1, color: "#fcfaff" }],
+            colorStops: [{ offset: 0, color: "#dceaff" }, { offset: 1, color: "#f9fbff" }],
           } },
         },
         {
           name: "稳定版", type: "line", smooth: 0.25, showSymbol: false,
           data: points.map((point) => point.stable),
-          lineStyle: { width: 2, color: "#8694b3", type: "dashed" },
-          itemStyle: { color: "#8694b3" },
+          lineStyle: { width: 2, color: "#5a748e", type: "dashed" },
+          itemStyle: { color: "#5a748e" },
         },
       ],
     });
