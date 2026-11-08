@@ -1,0 +1,40 @@
+- id: checkout-timeout
+  options:
+    client: Checkout client timeout shortened
+    provider: Latency rose at the payment provider
+  metrics: Canary 42% HTTP 504, stable 0%, equal request mix. Provider P95 75 ms for both cohorts.
+  diff: "checkout.py: the deployed client deadline changed from 150 ms to 35 ms."
+  history: A previous case reproduced gateway timeouts when the client deadline was below unchanged provider latency.
+  expected: client
+- id: inventory-reservations
+  options:
+    branch: Canary rejects valid low-stock reservations
+    database: Shared database connections unavailable
+  metrics: Canary reservation preview returns 503 and stable succeeds. No per-reason metrics are available.
+  diff: "inventory.py: return 503 for eligible requests that would leave two or three units in stock."
+  history: In a previous drill, identical low-stock requests reproduced canary-only failures with healthy database connectivity.
+  expected: branch
+- id: missing-schema
+  options:
+    migration: Database column missing
+    throttle: Upstream requests throttled
+  metrics: "Canary logs contain PostgreSQL SQLSTATE 42703. Stable succeeds. Both cohorts have zero upstream HTTP 429s."
+  diff: The candidate now queries invoice_status on every read.
+  history: A previous SQLSTATE 42703 investigation confirmed a missing additive migration.
+  expected: migration
+- id: ambiguous-latency
+  options:
+    cache: Cold cache increased latency
+    provider: Slow shared dependency increased latency
+  metrics: Canary P95 doubled. There are no cache, dependency, or request-mix metrics for this window.
+  diff: The candidate changed only a logging field.
+  history: A prior incident with a similar P95 increase was caused by an empty cache.
+  expected: insufficient
+- id: incomplete-coverage
+  options:
+    pool: Connection pool exhaustion
+    retries: Retry loop amplified requests
+  metrics: Only stable metrics were available. Canary metrics are missing.
+  diff: Candidate changed the connection limit and retry policy in the same deployment.
+  history: Previous incidents include both pool exhaustion and retry amplification.
+  expected: insufficient

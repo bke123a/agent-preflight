@@ -18,6 +18,15 @@ export function SourceChanges({ evidence }: { evidence: GitComparison }) {
         <span><GitPullRequest size={16} />GitHub 代码变更</span>
         <code>{comparisonLabels[evidence.state]}</code>
       </div>
+      <p className="muted">{evidence.provenance?.detail ?? "此历史快照未记录运行镜像核验。"}</p>
+      {evidence.provenance && Object.keys(evidence.provenance.images).length > 0 && (
+        <details>
+          <summary>运行镜像摘要</summary>
+          {Object.entries(evidence.provenance.images).map(([role, digest]) => (
+            <p key={role}>{role === "stable" ? "稳定版" : "灰度版"} · <code>{digest}</code></p>
+          ))}
+        </details>
+      )}
       {compare && (
         <a className="source-range" href={repository + "/compare/" + evidence.base + "..." + evidence.head}
           target="_blank" rel="noreferrer">

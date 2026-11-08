@@ -28,10 +28,15 @@ rules:
     resources: ["virtualservices"]
     resourceNames: [{{ $target.route | quote }}]
     verbs: ["get"]
-  {{- if $target.scrape_max_age_seconds }}
+  {{- if or $target.scrape_max_age_seconds (kindIs "map" $target.source_revisions) }}
   - apiGroups: ["discovery.k8s.io"]
     resources: ["endpointslices"]
     verbs: ["list"]
+  {{- end }}
+  {{- if kindIs "map" $target.source_revisions }}
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
   {{- end }}
 {{- else }}
   - apiGroups: ["argoproj.io"]

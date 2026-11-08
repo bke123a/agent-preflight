@@ -20,9 +20,10 @@ from preflight.domain import (
 )
 from preflight.investigation.contracts import InvestigationRequest, MetricsScope
 from preflight.investigation.graph import InvestigationFlow
-from preflight.live.github import GitHub
+from preflight.live.github import GitComparison, GitHub
 from preflight.live.kube import DependencyUnavailable
 from preflight.live.promotion import promotion_progress
+from preflight.live.provenance import verify_source
 from preflight.live.targets import Rollouts
 from preflight.live.telemetry import Assessment, Prometheus
 from preflight.models import Action, Job, Observation
@@ -176,7 +177,29 @@ class Worker:
                 serving_pods = self.rollouts.for_binding(target).serving_pods()
             assessment = self.prometheus.observe(target, policy, serving_pods=serving_pods)
             if self.github:
-                return replace(assessment, git_comparison=self.github.compare(target))
+                argo = self.rollouts.for_binding(target) if self.rollouts else None
+                evidence = verify_source(argo, target, serving_pods) if argo else None
+                if (
+                    argo
+                    and argo.target.source_revisions is not None
+                    and evidence.state != "verified"
+                ):
+                    comparison = GitComparison(
+                        state="missing",
+                        repository=argo.target.repository,
+                        base=target["stable"].get("commit", ""),
+                        head=target["canary"].get("commit", ""),
+                    )
+                    return replace(
+                        assessment,
+                        changes=[],
+                        git_comparison=comparison.model_copy(update={"provenance": evidence}),
+                    )
+                comparison = self.github.compare(target)
+                return replace(
+                    assessment,
+                    git_comparison=comparison.model_copy(update={"provenance": evidence}),
+                )
             return assessment
         scenario = SCENARIOS[scenario_key]
         return Assessment(

@@ -42,6 +42,24 @@ Docker Compose 运行三个内置发布案例和三个 A2A Agent，默认只监�
 
 在工作台的「灰度策略」里选择目标，再点「检查接入」。检查会读取 Rollout、ReplicaSet 和 Istio 路由。两版处于灰度暂停阶段时，还会验证监控采集。检查记录展示当前数据源状态，发布决策仍以正式评估的样本和策略为准。
 
+### 从业务仓库接入
+
+业务团队将单个目标的配置保存在自己的仓库中，可参考 [服务配置样例](../examples/onboarding/inventory.yaml)。先部署业务 Rollout 和两版 Service，确保 Prometheus 能采集指标。平台团队将该环境的所有服务配置一起传给 `render`。它校验字段、重复目标和采集任务命名，默认以只读模式登记目标。
+
+```sh
+python -m preflight.onboarding render checkout.yaml inventory.yaml > preflight-targets.yaml
+helm upgrade release deploy/helm/agent-preflight -n preflight -f preflight-values.yaml -f preflight-targets.yaml
+python -m preflight.onboarding check http://127.0.0.1:8080 inventory inventory-api
+```
+
+生成文件中的 `targets` 是完整名单。若在 kind 环境直接管理 ConfigMap，可以用 `render --format json` 生成整个 `PREFLIGHT_ROLLOUT_TARGETS` 数组，更新后重启 API 和 Worker。启用了登录时，从环境变量 `PREFLIGHT_CHECK_TOKEN` 传入有读取权限的访问令牌。检测项未通过时命令返回非零退出码，方便 CI 判断。要验收端到端采集，保持两版在暂停阶段，让两边都收到足量请求。
+
+### 用运行镜像核验代码证据
+
+在目标里添加 `source_revisions` 开启核验。它是受信任发布流水线维护的「镜像摘要 → 完整 Git SHA」映射，需同时覆盖稳定版和候选版。应在构建成功后从制品记录生成映射，选择目标集群 Pod `containerStatuses[].imageID` 实际报告的摘要类型。不同运行时可能报告镜像配置或镜像清单摘要。Helm 会为该目标添加读取 EndpointSlice 和 Pod 的权限。
+
+评估时 Worker 核对两组就绪服务端点的运行摘要、发布注解和构建记录。通过后才读取 GitHub 差异。缺少记录、读取失败或不匹配时，工作台保留指标判断，并显示代码证据核验结果。映射的信任来源是发布流程和平台配置权限。需要签名制品时，应先由发布流程核验制品签名再写入映射。
+
 ## 追踪与指标
 
     docker compose -f compose.yaml -f compose.observe.yaml up -d --wait

@@ -8,6 +8,8 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel, Field
 
+from preflight.live.provenance import SourceEvidence
+
 COMMIT_LIMIT = 12
 FILE_LIMIT = 50
 SHA = re.compile(r"[0-9a-fA-F]{40}")
@@ -71,6 +73,7 @@ class GitComparison(BaseModel):
     pulls: list[PullRequest] = Field(default_factory=list)
     files: list[ChangedFile] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    provenance: SourceEvidence | None = None
 
 
 class GitHub:
