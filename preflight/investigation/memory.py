@@ -71,6 +71,13 @@ class IncidentMemory:
                     "scope text NOT NULL DEFAULT ''"
                 )
             )
+            db.execute(
+                text(
+                    "ALTER TABLE incident_documents "
+                    "ADD COLUMN IF NOT EXISTS deleted_at timestamptz, "
+                    "ADD COLUMN IF NOT EXISTS deleted_by text"
+                )
+            )
             db.execute(text(SECTION_SCHEMA))
             db.execute(
                 text("""

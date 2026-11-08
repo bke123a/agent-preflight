@@ -6,13 +6,17 @@ from uuid import uuid4
 
 import pytest
 import yaml
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
+from preflight.auth import Principal
 from preflight.database import connect
 from preflight.investigation import memory as memory_module
 from preflight.investigation.documents import parse_document
 from preflight.investigation.evaluation import EvaluationCase, evaluate
+from preflight.investigation.library import library_router
 from preflight.investigation.memory import IncidentMemory, RevisionConflict
 
 
@@ -54,6 +58,47 @@ def memory():
     store.setup(seed=False)
     yield store
     sessions.kw["bind"].dispose()
+
+
+def test_library_upload_search_delete_and_preserve_citations(memory):
+    source = f"upload-{uuid4().hex}"
+    service = f"service-{uuid4().hex}"
+    scope = f"checkout/{service}"
+    actor = Principal("reviewer", dict.fromkeys(("read", "review"), frozenset({scope})))
+    app = FastAPI()
+    app.include_router(library_router(memory, lambda: actor, {scope: []}))
+    original = example().replace("checkout-client-timeout", source).replace("checkout-api", service)
+    archive = "/api/v1/knowledge"
+    path = f"{archive}/documents/{source}/1"
+    lookup = {"scope": scope, "query": "支付超时"}
+    with TestClient(app) as client:
+        params = {"scope": scope, "markdown": original}
+        assert len(client.post(f"{archive}/preview", json=params).json()["sections"]) == 4
+        assert client.post(f"{archive}/documents", json=params).json()["created"] is True
+        assert client.post(f"{archive}/documents", json=params).json()["created"] is False
+        revised = original.replace('version: "1"', 'version: "2"')
+        assert (
+            client.post(f"{archive}/documents", json={**params, "markdown": revised}).json()[
+                "created"
+            ]
+            is True
+        )
+        assert client.get(path).json()["markdown"] == parse_document(original).markdown
+        assert client.post(f"{archive}/search", json=lookup).json()[0]["source"] == source
+        actor = Principal("viewer", {"read": frozenset({scope})})
+        assert client.delete(path).status_code == 403
+        actor = Principal("outsider", {"read": frozenset({"other/*"})})
+        assert client.get(path).status_code == 404
+        assert client.get(f"{archive}/documents").json() == []
+        actor = Principal("reviewer", dict.fromkeys(("read", "review"), frozenset({scope})))
+        assert client.delete(path).status_code == 200
+        assert client.post(f"{archive}/search", json=lookup).json() == []
+        assert client.post(f"{archive}/documents", json=params).status_code == 409
+        assert memory.get(source, "1", scope) == parse_document(original).markdown
+        assert memory.get(source, "2", scope) == parse_document(revised).markdown
+        assert all(
+            row["deleted_by"] == "reviewer" for row in client.get(f"{archive}/documents").json()
+        )
 
 
 def test_versioned_retrieval_obeys_availability_scope_and_expiry(memory):

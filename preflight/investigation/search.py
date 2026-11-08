@@ -60,7 +60,7 @@ def vector(terms: list[str]) -> str:
 
 
 ELIGIBLE = """
-SELECT DISTINCT ON (source) source, version, service, dependencies, expires_at
+SELECT DISTINCT ON (source) source, version, service, dependencies, expires_at, deleted_at
 FROM incident_documents
 WHERE available_at <= :as_of
   AND (scope = '' OR scope = :scope)
@@ -75,6 +75,7 @@ FROM latest
 JOIN incident_documents report USING (source, version)
 JOIN incident_sections chunk USING (source, version)
 WHERE (latest.expires_at IS NULL OR latest.expires_at > :as_of)
+  AND latest.deleted_at IS NULL
   AND (latest.service = :service OR latest.dependencies && CAST(:dependencies AS text[]))
   AND {match}
 ORDER BY {rank}, chunk.source, chunk.start_line
