@@ -148,6 +148,12 @@ class Prometheus:
             issue = "Prometheus 无法返回完整指标，保持当前灰度。"
             series = []
 
+        endpoints = {}
+        if policy.endpoint_gates and not issue:
+            try:
+                endpoints = self.endpoints(policy, target, labels, requests, buckets, window, end)
+            except DependencyUnavailable:
+                endpoints = {}
         telemetry = snapshot(
             stable,
             canary,
@@ -163,8 +169,36 @@ class Prometheus:
             },
             points=chart_points(series, target["stable"]["hash"], target["canary"]["hash"], end),
             collection_issue=issue,
+            endpoints=endpoints,
         )
         return Assessment(stable, canary, telemetry, revision_changes(target), issue)
+
+    def endpoints(self, policy, target, labels, requests, buckets, window, end):
+        pattern = "|".join(re.escape(name) for name in policy.endpoint_gates)
+        labels += f",endpoint=~{json.dumps(pattern, ensure_ascii=False)}"
+        queries = (
+            f"sum by (rollout_hash,endpoint) (increase({requests}{{{labels}}}[{window}s]))",
+            "sum by (rollout_hash,endpoint) "
+            f'(increase({requests}{{{labels},result="error"}}[{window}s]))',
+            "histogram_quantile(0.95, sum by (rollout_hash,endpoint,le) "
+            f"(increase({buckets}{{{labels}}}[{window}s])))",
+        )
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            tasks = [pool.submit(self.request, "query", query=query, time=end) for query in queries]
+            series = [task.result() for task in tasks]
+        names = ("stable", "canary")
+        output = {}
+        for endpoint in policy.endpoint_gates:
+            results = [
+                values([row for row in rows if row["metric"].get("endpoint") == endpoint])
+                for rows in series
+            ]
+            if all(target[role]["hash"] in samples for role in names for samples in results):
+                baseline, candidate = (
+                    cohort(target[role]["hash"], [*results, {}]) for role in names
+                )
+                output[endpoint] = snapshot(baseline, candidate)
+        return output
 
     def scrape_issue(
         self,

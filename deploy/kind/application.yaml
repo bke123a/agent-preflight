@@ -14,7 +14,7 @@ spec:
       serviceAccountName: preflight-api
       containers:
         - name: api
-          image: preflight-platform:1.0.0
+          image: preflight-platform:1.1.0
           imagePullPolicy: Never
           envFrom:
             - configMapRef: {name: preflight}
@@ -53,7 +53,7 @@ spec:
       serviceAccountName: preflight-worker
       containers:
         - name: worker
-          image: preflight-platform:1.0.0
+          image: preflight-platform:1.1.0
           imagePullPolicy: Never
           command: ["python", "-m", "preflight.worker"]
           env:
@@ -85,7 +85,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: web
-          image: preflight-workspace:1.0.0
+          image: preflight-workspace:1.1.0
           imagePullPolicy: Never
           command: ["nginx", "-g", "daemon off;"]
           volumeMounts:

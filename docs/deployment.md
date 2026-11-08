@@ -6,7 +6,7 @@ Docker Compose 在本机 8080 端口运行三个发布回放案例和三个 A2A 
 
 准备 Kubernetes、Argo Rollouts、Istio，以及能够采集稳定版和灰度版的 Prometheus。目标在每次 `setWeight` 后使用无时限暂停，Istio VirtualService 的路由名称为 `primary`。灰度权重由业务 Rollout 配置决定。
 
-Prometheus 通过 `job`、`namespace` 和 `rollout_hash` 区分服务和版本。同一命名空间的目标使用各自的采集任务。平台按版本计算指定窗口内的总请求数与标有 `result="error"` 的请求数，再从以秒为单位的延迟直方图计算 P95。业务服务定义哪些响应计为错误。当前放量门槛使用服务级聚合指标，关键接口的独立门槛尚未实现。需要读取代码证据时，将构建对应的完整 Git SHA 写入 Pod 模板注解 `preflight.io/git-sha`。
+Prometheus 通过 `job`、`namespace` 和 `rollout_hash` 区分服务和版本。同一命名空间的目标使用各自的采集任务。平台按版本计算指定窗口内的总请求数与标有 `result="error"` 的请求数，再从以秒为单位的延迟直方图计算 P95。业务服务定义哪些响应计为错误。放量同时检查服务聚合指标和策略中配置的关键接口。需要读取代码证据时，将构建对应的完整 Git SHA 写入 Pod 模板注解 `preflight.io/git-sha`。
 
 用 [values.example.yaml](../deploy/helm/values.example.yaml) 填写目标及 OIDC 配置。OIDC 客户端启用授权码流程、PKCE S256，登记 https://<工作台域名>/auth/callback。接入方签发 RS256 JWT access token，iss 和 aud 分别匹配 issuer 和 API audience，groups 为字符串数组。权限按命名空间/服务名、命名空间/* 或 * 授权，写权限同时需要 read。
 
@@ -28,7 +28,7 @@ Prometheus 通过 `job`、`namespace` 和 `rollout_hash` 区分服务和版本�
 
 业务库用于迁移、队列和工作流检查点。知识库需要 pgvector，初始化账号需要创建表、索引及扩展的权限。可以由 DBA 预先创建扩展。已有知识库的行会被保留，历史服务会补齐新字段及复核表。私有 GitHub 读取凭据通过 secrets.worker 引用含 PREFLIGHT_GITHUB_TOKEN 的 Secret。镜像访问凭据通过 images.pullSecrets 配置，也可改为自建镜像地址。
 
-Chart 默认引用已发布的 `1.0.0` 镜像。运行当前源码的功能时，先构建并发布对应的后端和前端镜像，在 `preflight-values.yaml` 中覆盖 `images.backend` 和 `images.web`。
+Chart 默认引用与 v1.1.0 对应的 GHCR 后端和前端镜像。使用自建镜像时，在 `preflight-values.yaml` 中覆盖 `images.backend` 和 `images.web`。
 
     helm upgrade --install release deploy/helm/agent-preflight --namespace preflight -f preflight-values.yaml --wait --timeout 8m
     kubectl -n preflight port-forward svc/release-preflight-web 8080:80
@@ -70,6 +70,21 @@ python -m preflight.onboarding check http://127.0.0.1:8080 inventory inventory-a
 业务流水线先构建并推送镜像，再在目标的 `publish_images` 中登记「镜像引用 → 完整 Git SHA」。远程镜像使用 `registry/repository@sha256:<摘要>`。`imagePullPolicy: Never` 的本地演练可登记已导入节点的镜像标签。目标需允许执行，并给操作人授予该服务的 `read` 和 `publish`。Helm 会为启用此功能的目标授予 API 账号对指定 Rollout 的更新权限。处置灰度仍由独立的 `approve` 权限管理。
 
 在「发起发布」选择服务和候选镜像，核对稳定版、候选版和 Git 提交，再确认。现有灰度结束且路由归稳后，平台才接受下一次发布。平台登记发布请求，更新 Rollout 的镜像和 Git 注解，再由 Argo 按业务配置启动灰度。「发布记录」显示操作人及提交结果，发现新灰度后可以跳转到指标评估。
+
+### 关键接口灰度门槛
+
+在目标的 `policy.endpoint_gates` 中按接口名称配置独立阈值，也可通过策略发布 API 新建策略版本。采集端需在请求计数器和延迟直方图上使用同一个 `endpoint` 标签，值采用固定路由名或路由模板。两版都需要暴露该接口的错误计数序列，即使错误数为零。
+
+```yaml
+endpoint_gates:
+  priority:
+    minimum_requests: 3
+    max_error_rate: 5
+    max_error_delta: 5
+    max_latency_ratio: 2
+```
+
+Worker 使用同一采样窗口和两版标签计算服务与接口指标。任一门槛退化会进入中止审批。若没有已确认的退化，接口缺采或样本量不足会阻止放量。发布详情的策略检查标明触发规则的接口，历史试算继续使用该发布冻结的接口门槛。
 
 ## 追踪与指标
 

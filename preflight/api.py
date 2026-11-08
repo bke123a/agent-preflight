@@ -92,7 +92,7 @@ def create_app(
             if prometheus:
                 prometheus.close()
 
-    app = FastAPI(title="Agent Preflight", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="Agent Preflight", version="1.1.0", lifespan=lifespan)
     if memory:
         knowledge_targets = {
             f"{namespace}/{service}": list(target.dependencies)

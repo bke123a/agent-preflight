@@ -58,7 +58,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: agent
-          image: preflight-platform:1.0.0
+          image: preflight-platform:1.1.0
           imagePullPolicy: Never
           command: ["python", "-m", "preflight.investigation.agent_server"]
           env:
@@ -96,7 +96,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: agent
-          image: preflight-platform:1.0.0
+          image: preflight-platform:1.1.0
           imagePullPolicy: Never
           command: ["python", "-m", "preflight.investigation.agent_server"]
           env:
@@ -134,7 +134,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: agent
-          image: preflight-platform:1.0.0
+          image: preflight-platform:1.1.0
           imagePullPolicy: Never
           command: ["python", "-m", "preflight.investigation.agent_server"]
           env:

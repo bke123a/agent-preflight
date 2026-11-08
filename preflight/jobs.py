@@ -16,10 +16,10 @@ from preflight.domain import (
     Outcome,
     Policy,
     ReleaseStatus,
-    evaluate,
 )
 from preflight.investigation.contracts import InvestigationRequest, MetricsScope
 from preflight.investigation.graph import InvestigationFlow
+from preflight.live.endpoint_gates import evaluate_window
 from preflight.live.github import GitComparison, GitHub
 from preflight.live.kube import DependencyUnavailable
 from preflight.live.promotion import promotion_progress
@@ -237,7 +237,9 @@ class Worker:
                 return
 
             policy = Policy.model_validate(release.policy)
-            decision = evaluate(policy, assessment.stable, assessment.canary)
+            decision = evaluate_window(
+                policy, assessment.stable, assessment.canary, assessment.telemetry
+            )
             if assessment.unavailable:
                 decision = Decision(
                     outcome=Outcome.INSUFFICIENT,

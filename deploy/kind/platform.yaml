@@ -66,6 +66,22 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: preflight-read}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
+metadata: {name: preflight-publish, namespace: checkout}
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["rollouts"]
+    resourceNames: ["checkout-api"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: preflight-publish, namespace: checkout}
+subjects:
+  - {kind: ServiceAccount, name: preflight-api, namespace: preflight}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: preflight-publish}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
 metadata:
   name: preflight-execute
   namespace: checkout

@@ -33,7 +33,7 @@ BASE_IMAGES = (
     "nginx:1.28-alpine",
     "pgvector/pgvector:0.8.1-pg17",
 )
-VERSIONS = {"v1": 150, "v2-healthy": 150, "v2-bad": 35}
+VERSIONS = {"v1": 150, "v2-healthy": 150, "v2-bad": 35, "v3-priority": 150}
 opener = build_opener(ProxyHandler({}))
 
 
@@ -119,10 +119,10 @@ def build_images():
         "--build-arg",
         f"PIP_INDEX_URL={os.getenv('PREFLIGHT_PIP_INDEX_URL', 'https://pypi.org/simple')}",
         "-t",
-        "preflight-platform:1.0.0",
+        "preflight-platform:1.1.0",
         ".",
     )
-    run("docker", "build", "--platform", "linux/amd64", "-t", "preflight-workspace:1.0.0", "web")
+    run("docker", "build", "--platform", "linux/amd64", "-t", "preflight-workspace:1.1.0", "web")
 
 
 def install(reuse_images):
@@ -157,8 +157,8 @@ def install(reuse_images):
         *BASE_IMAGES[1:6],
         "pgvector/pgvector:0.8.1-pg17",
         *(checkout_image(version) for version in VERSIONS),
-        "preflight-platform:1.0.0",
-        "preflight-workspace:1.0.0",
+        "preflight-platform:1.1.0",
+        "preflight-workspace:1.1.0",
     ):
         load_image(image)
 
@@ -238,6 +238,50 @@ def install(reuse_images):
         )
     apply("monitoring.yaml")
     apply("platform.yaml")
+    commit = source_commit()
+    images = {}
+    for version in VERSIONS:
+        image = checkout_image(version)
+        revision = (
+            run(
+                "docker",
+                "image",
+                "inspect",
+                image,
+                "--format",
+                '{{index .Config.Labels "org.opencontainers.image.revision"}}',
+                capture=True,
+            )
+            .decode()
+            .strip()
+        )
+        if len(revision) == 40:
+            images[image] = revision
+    target = {
+        "namespace": "checkout",
+        "name": "checkout-api",
+        "route": "checkout",
+        "stable_service": "checkout-stable",
+        "canary_service": "checkout-canary",
+        "container": "checkout",
+        "repository": "bke123a/agent-preflight" if commit else "",
+        "dependencies": ["payment-provider"],
+        "publish_images": images,
+        "policy": {
+            "version": "kubernetes-checkout-v1",
+            "window_minutes": 2,
+            "minimum_requests": 30,
+            "auto_promote": True,
+        },
+    }
+    patch(
+        "configmap",
+        "preflight",
+        "preflight",
+        [
+            {"op": "add", "path": "/data/PREFLIGHT_ROLLOUT_TARGETS", "value": json.dumps([target])},
+        ],
+    )
     apply("investigation.yaml")
     kubectl("-n", "preflight", "rollout", "status", "statefulset/knowledge", "--timeout=120s")
     for agent in ("telemetry", "changes", "history"):
@@ -251,7 +295,7 @@ def install(reuse_images):
         "preflight",
         "wait",
         "--for=condition=complete",
-        "job/preflight-migrate-v10",
+        "job/preflight-migrate-v11",
         "--timeout=120s",
     )
     apply("application.yaml")

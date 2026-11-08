@@ -12,7 +12,8 @@ HOST = "checkout.checkout.svc.cluster.local"
 def checkout(sequence: int) -> tuple[str, int]:
     connection = HTTPConnection(HOST, 8080, timeout=2)
     try:
-        connection.request("POST", "/checkout", headers={"X-Order-ID": str(sequence)})
+        path = "/priority" if sequence % 25 == 0 else "/checkout"
+        connection.request("POST", path, headers={"X-Order-ID": str(sequence)})
         result = connection.getresponse()
         result.read()
         return result.getheader("X-Checkout-Version", "unknown"), result.status
