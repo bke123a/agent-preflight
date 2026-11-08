@@ -13,6 +13,22 @@ class Base(DeclarativeBase):
     pass
 
 
+class PublishRequest(Base):
+    __tablename__ = "publish_requests"
+    __table_args__ = (Index("ix_publish_target", "namespace", "service", "created_at"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    namespace: Mapped[str] = mapped_column(String(40))
+    service: Mapped[str] = mapped_column(String(80))
+    actor: Mapped[str] = mapped_column(String(80))
+    uid: Mapped[str] = mapped_column(String(80))
+    generation: Mapped[int]
+    image: Mapped[str] = mapped_column(String(512))
+    commit: Mapped[str] = mapped_column(String(40))
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Release(Base):
     __tablename__ = "releases"
 

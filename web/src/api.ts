@@ -178,6 +178,22 @@ export interface Scenario {
 }
 
 export type Decision = "approve" | "reject";
+export interface PublishTarget { namespace: string; service: string }
+interface PublishImage { image: string; commit: string }
+export interface PublishPreview {
+  uid: string;
+  generation: number;
+  stable: PublishImage | null;
+  blocked: string | null;
+  images: PublishImage[];
+}
+export interface PublishRecord extends PublishImage {
+  id: string;
+  actor: string;
+  created_at: string;
+  applied: boolean;
+  release_id: string | null;
+}
 
 export interface KnowledgeEntry {
   source: string;
@@ -225,6 +241,13 @@ const knowledgePath = (source: string, version: string) =>
   `/knowledge/documents/${encodeURIComponent(source)}/${encodeURIComponent(version)}`;
 
 export const api = {
+  publishTargets: () => request<PublishTarget[]>("/publishing/targets"),
+  publishPreview: (target: PublishTarget) =>
+    request<PublishPreview>(`/publishing/targets/${target.namespace}/${target.service}`),
+  publishHistory: (target: PublishTarget) =>
+    request<PublishRecord[]>(`/publishing/targets/${target.namespace}/${target.service}/history`),
+  startPublish: (target: PublishTarget, payload: { id: string; uid: string; generation: number; image: string }) =>
+    request<{ id: string }>(`/publishing/targets/${target.namespace}/${target.service}`, payload),
   knowledgeTargets: () => request<{ scope: string; writable: boolean }[]>("/knowledge/targets"),
   knowledgeDocuments: (offset: number) => request<KnowledgeEntry[]>(`/knowledge/documents?offset=${offset}`),
   knowledgeOriginal: (source: string, version: string) =>

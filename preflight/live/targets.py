@@ -10,6 +10,10 @@ from preflight.live.rollout import Argo, ServiceTarget
 
 DNS = r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
 METRIC = r"^[a-zA-Z_:][a-zA-Z0-9_:]*$"
+PUBLISH_IMAGE = re.compile(
+    r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}|"
+    r"[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_][A-Za-z0-9_.-]*"
+)
 DEFAULT_POLICY = Policy(version="kubernetes-checkout-v1", window_minutes=2, minimum_requests=30)
 
 
@@ -28,6 +32,7 @@ class TargetConfig(BaseModel):
     latency_bucket_metric: str = Field(default="checkout_duration_seconds_bucket", pattern=METRIC)
     model_diff_enabled: bool = False
     source_revisions: dict[str, str] | None = Field(default=None, max_length=100)
+    publish_images: dict[str, str] = Field(default_factory=dict, max_length=50)
     observe_only: bool = False
     scrape_max_age_seconds: int | None = Field(default=None, ge=5, le=300)
     error_breakdown_metric: str | None = Field(default=None, max_length=120, pattern=METRIC)
@@ -37,6 +42,13 @@ class TargetConfig(BaseModel):
     def distinct_services(self):
         if self.canary_service == self.stable_service:
             raise ValueError("Canary and stable services must be distinct")
+        if any(
+            len(image) > 512
+            or not PUBLISH_IMAGE.fullmatch(image)
+            or not re.fullmatch(r"[0-9a-f]{40}", commit)
+            for image, commit in self.publish_images.items()
+        ):
+            raise ValueError("Publish images require an explicit image reference and full Git SHA")
         if self.source_revisions is not None and (
             not self.repository
             or any(
@@ -83,7 +95,9 @@ class Rollouts:
     def connect(cls, kube: Kubernetes, targets: dict[tuple[str, str], TargetConfig]):
         return cls(
             {
-                key: Argo(kube, ServiceTarget(**item.model_dump(exclude={"policy"})))
+                key: Argo(
+                    kube, ServiceTarget(**item.model_dump(exclude={"policy", "publish_images"}))
+                )
                 for key, item in targets.items()
             }
         )

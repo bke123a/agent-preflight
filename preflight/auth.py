@@ -11,7 +11,7 @@ from sqlalchemy import false, or_
 from preflight.config import Settings
 from preflight.models import Release
 
-PERMISSIONS = {"read", "operate", "approve", "configure", "review"}
+PERMISSIONS = {"read", "operate", "approve", "configure", "review", "publish"}
 
 
 @dataclass(frozen=True)
