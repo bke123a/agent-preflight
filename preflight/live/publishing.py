@@ -34,12 +34,21 @@ def publish_router(principal, transaction, targets):
     @router.get("/targets")
     def list_targets(user: Principal = Depends(principal)):
         return [
-            {"namespace": ns, "service": name}
+            {
+                "namespace": ns,
+                "service": name,
+                "unavailable": (
+                    "该服务处于只读观察模式，发布由业务方管理。"
+                    if target.observe_only
+                    else "该服务尚未登记候选镜像。"
+                    if not target.publish_images
+                    else "当前账号缺少该服务的发布权限。"
+                    if not user.allows("publish", ns, name)
+                    else None
+                ),
+            }
             for (ns, name), target in targets.items()
-            if target.publish_images
-            and not target.observe_only
-            and user.allows("read", ns, name)
-            and user.allows("publish", ns, name)
+            if user.allows("read", ns, name)
         ]
 
     @router.get("/targets/{namespace}/{service}")

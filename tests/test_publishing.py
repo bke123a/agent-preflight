@@ -28,7 +28,16 @@ def test_publish_recovers_after_patch_response_is_lost(sessions, monkeypatch):
                 "canary_service": "canary",
                 "container": "checkout",
                 "publish_images": {image: sha},
-            }
+            },
+            {
+                "namespace": "inventory",
+                "name": "inventory-api",
+                "route": "inventory",
+                "stable_service": "stable",
+                "canary_service": "canary",
+                "container": "inventory",
+                "observe_only": True,
+            },
         ],
     )
     rollout = {
@@ -68,6 +77,10 @@ def test_publish_recovers_after_patch_response_is_lost(sessions, monkeypatch):
         raise DependencyUnavailable("Response lost")
 
     with TestClient(app) as client:
+        listed = client.get("/api/v1/publishing/targets").json()
+        assert listed[0]["unavailable"] is None
+        assert "只读观察" in listed[1]["unavailable"]
+        assert client.get("/api/v1/publishing/targets/inventory/inventory-api").status_code == 404
         argo.read.return_value = replace(stage, weight=10, complete=False)
         assert client.post(path, json=body).status_code == 409
         kube.request.assert_not_called()
@@ -85,3 +98,5 @@ def test_publish_recovers_after_patch_response_is_lost(sessions, monkeypatch):
         )
         assert client.post(path, json=body).status_code == 403
         assert client.get(path + "/history").status_code == 200
+        listed = client.get("/api/v1/publishing/targets").json()
+        assert "发布权限" in listed[0]["unavailable"]

@@ -7,19 +7,23 @@ export function Publishing({ openRelease }: { openRelease: (id: string) => void 
   const targets = useQuery({ queryKey: ["publish-targets"], queryFn: api.publishTargets });
   const [scope, setScope] = useState("");
   const key = (target: PublishTarget) => `${target.namespace}/${target.service}`;
-  const target = targets.data?.find((item) => key(item) === scope) ?? targets.data?.[0];
+  const target = targets.data?.find((item) => key(item) === scope) ??
+    targets.data?.find((item) => !item.unavailable) ?? targets.data?.[0];
   return <>
     <section className="panel audit-panel knowledge-tools">
-      {targets.isPending && <p>正在读取可发布服务…</p>}
+      {targets.isPending && <p>正在读取已接入服务…</p>}
       {targets.error && <p role="alert">{targets.error.message}</p>}
-      {targets.data?.length === 0 && <p>当前没有可发布的服务。请检查服务的镜像清单和发布权限。</p>}
+      {targets.data?.length === 0 && <p>当前没有可查看的已接入服务。</p>}
       {target && <label>目标服务
         <select value={key(target)} onChange={(event) => setScope(event.target.value)}>
-          {targets.data?.map((item) => <option key={key(item)}>{key(item)}</option>)}
+          {targets.data?.map((item) => <option key={key(item)} value={key(item)}>
+            {key(item)}{item.unavailable ? "（不可发布）" : ""}
+          </option>)}
         </select>
       </label>}
+      {target?.unavailable && <p className="muted" role="status">{target.unavailable}</p>}
     </section>
-    {target && <PublishForm key={key(target)} target={target} openRelease={openRelease} />}
+    {target && !target.unavailable && <PublishForm key={key(target)} target={target} openRelease={openRelease} />}
   </>;
 }
 

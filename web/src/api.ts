@@ -178,7 +178,7 @@ export interface Scenario {
 }
 
 export type Decision = "approve" | "reject";
-export interface PublishTarget { namespace: string; service: string }
+export interface PublishTarget { namespace: string; service: string; unavailable?: string | null }
 interface PublishImage { image: string; commit: string }
 export interface PublishPreview {
   uid: string;
