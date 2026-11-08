@@ -1,10 +1,12 @@
 # 部署与运维
 
-Docker Compose 运行三个内置发布案例和三个 A2A Agent，默认只监听本机。kind 用 Argo Rollouts、Istio、Prometheus 和真实 HTTP 请求复现结账灰度。Helm 将工作台接入已有集群和数据源。
+Docker Compose 在本机 8080 端口运行三个发布回放案例和三个 A2A Agent。kind 脚本默认在 8082 端口提供结账演练，使用 Argo Rollouts、Istio、Prometheus 和业务服务收到的真实 HTTP 请求。Helm 用于接入已有集群和数据源。[本地启动命令](../README.md)
 
 ## Helm 接入现有集群
 
-准备 Kubernetes、Argo Rollouts、Istio，以及能够采集稳定版和灰度版的 Prometheus。目标在每次 setWeight 后使用无时限暂停，Istio VirtualService 的路由名称为 primary。Prometheus 通过 job、namespace 和 rollout_hash 区分服务及副本。每个服务在同一命名空间使用独立的抓取 job，计数器通过 result="error" 标注失败，延迟用以秒为单位的直方图。将构建传来的完整 Git SHA 写入 Pod 模板注解 preflight.io/git-sha。
+准备 Kubernetes、Argo Rollouts、Istio，以及能够采集稳定版和灰度版的 Prometheus。目标在每次 `setWeight` 后使用无时限暂停，Istio VirtualService 的路由名称为 `primary`。灰度权重由业务 Rollout 配置决定。
+
+Prometheus 通过 `job`、`namespace` 和 `rollout_hash` 区分服务和版本。同一命名空间的目标使用各自的采集任务。平台按版本计算指定窗口内的总请求数与标有 `result="error"` 的请求数，再从以秒为单位的延迟直方图计算 P95。业务服务定义哪些响应计为错误。当前放量门槛使用服务级聚合指标，关键接口的独立门槛尚未实现。需要读取代码证据时，将构建对应的完整 Git SHA 写入 Pod 模板注解 `preflight.io/git-sha`。
 
 用 [values.example.yaml](../deploy/helm/values.example.yaml) 填写目标及 OIDC 配置。OIDC 客户端启用授权码流程、PKCE S256，登记 https://<工作台域名>/auth/callback。接入方签发 RS256 JWT access token，iss 和 aud 分别匹配 issuer 和 API audience，groups 为字符串数组。权限按命名空间/服务名、命名空间/* 或 * 授权，写权限同时需要 read。
 
@@ -16,7 +18,7 @@ Docker Compose 运行三个内置发布案例和三个 A2A Agent，默认只监�
 | review | 复核事故案例并发布到知识库 |
 | configure | 发布新策略版本 |
 
-在应用命名空间预先创建两个 Secret。连接串使用 postgresql+psycopg://，仓库中的示例密码仅用于本地环境。
+先创建应用命名空间，再创建两个 Secret。连接串使用 `postgresql+psycopg://`，仓库中的示例密码仅用于本地环境。
 
 | Secret | 键 |
 | --- | --- |
@@ -25,12 +27,14 @@ Docker Compose 运行三个内置发布案例和三个 A2A Agent，默认只监�
 
 业务库用于迁移、队列和工作流检查点。知识库需要 pgvector，初始化账号需要创建表、索引及扩展的权限。可以由 DBA 预先创建扩展。已有知识库的行会被保留，历史服务会补齐新字段及复核表。私有 GitHub 读取凭据通过 secrets.worker 引用含 PREFLIGHT_GITHUB_TOKEN 的 Secret。镜像访问凭据通过 images.pullSecrets 配置，也可改为自建镜像地址。
 
-    helm upgrade --install release deploy/helm/agent-preflight --namespace preflight --create-namespace -f preflight-values.yaml --wait --timeout 8m
+Chart 默认引用已发布的 `1.0.0` 镜像。运行当前源码的功能时，先构建并发布对应的后端和前端镜像，在 `preflight-values.yaml` 中覆盖 `images.backend` 和 `images.web`。
+
+    helm upgrade --install release deploy/helm/agent-preflight --namespace preflight -f preflight-values.yaml --wait --timeout 8m
     kubectl -n preflight port-forward svc/release-preflight-web 8080:80
 
 由集群 HTTPS Ingress 或 Gateway 将工作台域名转给 Web Service。Agent Service 供集群内 Worker 调用，Helm 包含依赖 CNI 支持的入站 NetworkPolicy。API 账号读取工作负载，Worker 账号额外获得配置目标的 Rollout 状态更新权限。相同命名空间的 ReplicaSet 元数据可按名读取。
 
-下一次发现新修订时复制最新策略。已进入灰度的修订继续使用发现时的策略。策略的 minimum_observation_seconds 控制每一阶灰度的最短观察时长，minimum_requests 控制每个版本的最少请求量。kind 默认允许自动放量，Helm 接入示例要求每次放量经过人工批准。
+下一次发现新修订时复制最新策略。已进入灰度的修订继续使用发现时的策略。`minimum_observation_seconds` 控制每阶段的最短观察时长，`minimum_requests` 控制每个版本的最少请求量。kind 结账演练默认允许达标后自动放量。Helm 接入示例默认只读。启用执行权限后，`auto_promote: false` 表示放量也需要人工审批。
 
 将 `consecutive_passes` 设为 2 或更高，可以要求 Kubernetes 灰度在同一暂停阶段通过多个完整观察窗口。窗口不得重叠，退化、缺采和跨阶段都会中断累计。相邻有效窗口之间允许小于一个窗口长度的调度间隔，超过后重新累计。发布详情会显示当前进度，最终指标快照会保存用于判断的观察记录 ID。未配置此字段的策略默认只评估一次。
 
@@ -47,12 +51,12 @@ Docker Compose 运行三个内置发布案例和三个 A2A Agent，默认只监�
 业务团队将单个目标的配置保存在自己的仓库中，可参考 [服务配置样例](../examples/onboarding/inventory.yaml)。先部署业务 Rollout 和两版 Service，确保 Prometheus 能采集指标。平台团队将该环境的所有服务配置一起传给 `render`。它校验字段、重复目标和采集任务命名，默认以只读模式登记目标。
 
 ```sh
-python -m preflight.onboarding render checkout.yaml inventory.yaml > preflight-targets.yaml
+python -m preflight.onboarding render examples/onboarding/inventory.yaml > preflight-targets.yaml
 helm upgrade release deploy/helm/agent-preflight -n preflight -f preflight-values.yaml -f preflight-targets.yaml
 python -m preflight.onboarding check http://127.0.0.1:8080 inventory inventory-api
 ```
 
-生成文件中的 `targets` 是完整名单。若在 kind 环境直接管理 ConfigMap，可以用 `render --format json` 生成整个 `PREFLIGHT_ROLLOUT_TARGETS` 数组，更新后重启 API 和 Worker。启用了登录时，从环境变量 `PREFLIGHT_CHECK_TOKEN` 传入有读取权限的访问令牌。检测项未通过时命令返回非零退出码，方便 CI 判断。要验收端到端采集，保持两版在暂停阶段，让两边都收到足量请求。
+生成文件中的 `targets` 是完整名单。已有多个目标时，将它们的 YAML 一并传给 `render`。若在 kind 环境直接管理 ConfigMap，可以用 `render --format json` 生成整个 `PREFLIGHT_ROLLOUT_TARGETS` 数组，更新后重启 API 和 Worker。检查命令使用当前工作台地址。启用了登录时，从环境变量 `PREFLIGHT_CHECK_TOKEN` 传入有读取权限的访问令牌。检测项未通过时命令返回非零退出码。验收端到端采集时，保持两版在暂停阶段，让两边都收到足量请求。
 
 ### 用运行镜像核验代码证据
 
@@ -62,6 +66,7 @@ python -m preflight.onboarding check http://127.0.0.1:8080 inventory inventory-a
 
 ## 追踪与指标
 
+    docker compose -f compose.yaml -f compose.observe.yaml build api web
     docker compose -f compose.yaml -f compose.observe.yaml up -d --wait
 
 在 Grafana Explore 中选择 Preflight traces，填入发布详情里的 Trace ID。链路覆盖 LangGraph 调查、A2A 调用、历史检索、可选模型和 Argo 执行。Argo 动作的 trace_id 保存于确认事件。Preflight metrics 提供 preflight_jobs、preflight_oldest_ready_job_seconds 和 preflight_expired_leases。Helm 可将 otlpEndpoint 指向自有 OTLP HTTP Collector，并让现有 Prometheus 抓取内部 API Service 的 /metrics。[本地 Grafana](http://127.0.0.1:3000/explore)

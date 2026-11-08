@@ -2,9 +2,9 @@
 
 Agent Preflight 是一个灰度发布决策工作台。新版上线先接收少量流量，工作台找到 Argo 中的稳定版和灰度版，对比同一时间窗口内的指标。新版结账失败率升高时，三个 Agent 分工调查遥测、GitHub 变更和历史事故。值班人员复核证据后可以中止灰度，再核对旧版是否收回流量。
 
-![Agent Preflight 工作台](docs/workspace.png)
+![Agent Preflight 回放工作台示例](docs/workspace.png)
 
-## 五分钟试用
+## 本地回放
 
 安装并启动 Docker Desktop，在项目根目录运行。
 
@@ -24,13 +24,15 @@ python scripts/kind_demo.py up
 python scripts/kind_demo.py publish v2-bad
 ```
 
-发布脚本改变 Rollout 的镜像和 Pod 模板注解。Argo 创建新的 ReplicaSet，Istio 给新 ReplicaSet 所在的灰度服务分配 10% 流量。工作台读取真实版本哈希和路由权重，用 Prometheus 区分新旧请求，约 35 秒后显示首份评估。构建 SHA 可用时，变更证据包含 GitHub 提交、PR 和变更文件。面板上的「批准中止」会触发 Argo 动作。[打开集群工作台](http://127.0.0.1:8082)
+发布脚本更新 Rollout 的镜像和 Pod 模板注解。Argo 创建新的 ReplicaSet，Istio 按演练配置将 10% 的流量分给灰度服务。工作台读取实际版本哈希和路由权重，用 Prometheus 区分两版请求。默认在发现灰度后约 35 秒开始采样，实际时间受策略和数据源影响。两版具备完整 Git SHA 且仓库可访问时，变更证据可包含提交、关联 PR 和文件差异。面板上的「批准中止」会触发 Argo 动作。[打开集群工作台](http://127.0.0.1:8082)
 
 ```bash
-python scripts/kind_demo.py smoke
+python scripts/kind_demo.py smoke --continuous
 ```
 
-Smoke 运行三次测试发布，验证真实故障中止、旧审批 HTTP 409 和健康版从 10% 到 50% 再到 100%。脚本用 HTTP 请求验证 Envoy 实际路由。已有待审批发布时，可以通过 PREFLIGHT_KIND_CLUSTER 和 PREFLIGHT_KIND_PORT 指向独立演练环境。已有本地并核对过的 Argo 安装文件可通过 PREFLIGHT_ARGO_MANIFEST 提供。
+该命令发布三个测试修订，验证故障中止、旧审批返回 HTTP 409，以及健康版在 10% 和 50% 分别通过两个独立窗口后全量。脚本用 HTTP 请求验证 Envoy 实际路由。可用 `PREFLIGHT_KIND_CLUSTER` 和 `PREFLIGHT_KIND_PORT` 指定独立演练环境，并用 `PREFLIGHT_ARGO_MANIFEST` 指定本地 Argo 安装文件。
+
+接入自己的服务时，在业务仓库维护一份目标 YAML，列出 Rollout、路由和指标映射。接入 CLI 可以生成部署参数并检查接入。镜像与 Git SHA 的核验可按目标启用。[部署与接入](docs/deployment.md)
 
 ## 架构
 
@@ -53,10 +55,12 @@ flowchart LR
     API --> Memory
 ```
 
-- **灰度与审批。** 每个服务配置指标来源和策略，发布保存策略快照。审批绑定目标修订、灰度阶段、观察记录和调查摘要指纹。调查补齐后，已打开的旧审批需要重新确认。审批和任务在同一事务写入，Worker 接手后先查询已发生的动作。
+- **灰度与审批。** 平台按服务聚合请求数、错误率和 P95 延迟。每次发布保存策略快照，支持多个连续达标窗口，以及基于单份历史快照的只读阈值试算。审批绑定目标修订、灰度阶段、观察记录和调查摘要指纹。审批和任务在同一事务写入，Worker 接手后先核对动作是否已执行。工作台通过轮询更新发布进度。
 - **调查与记忆。** LangGraph 先并行路由遥测和变更 Agent，按信号检索历史事故，需要时返回遥测 Agent 补查。同一观察使用一个持久化检查点。事故经人工复核才进入记忆。更正生成新版本，已归档发布能打开当时版本的原文。
-- **检索与模型。** 全文与 pgvector 哈希向量使用倒数排名融合，检索受时间和范围限制。导入的共享案例可以按依赖召回，工作台提交的事故只在本服务检索。向量查询失败时可以降级到关键词。可选 OpenAI 兼容模型填写有出处的待验证假设，放量和中止由策略和授权人决定。
+- **检索与模型。** PostgreSQL 全文检索与 pgvector 词项哈希向量使用倒数排名融合，支持中英文事故术语扩展，并按资料时间和共享范围过滤。向量查询失败时可降级到全文。可选 OpenAI 兼容模型产出带引用的假设，并可发起一次按 HTTP 状态码或错误原因的同窗口补查。平台校验结构化请求，再由 LangGraph 通过 A2A 调用遥测 Agent。放量和中止由策略和授权人决定。
 - **部署与可观测性。** Helm 支持多副本、命名空间级目标权限、OIDC 和外部数据库。OTLP 链路覆盖 A2A、图、检索和执行。队列年龄与过期租约可由 Prometheus 抓取。[部署与运维](docs/deployment.md)
+
+当前面向单集群内多个服务的灰度发布。回放环境使用内置场景模拟发布动作，真实集群模式通过 Argo Rollouts 执行并确认动作。Agent 的遥测补查使用固定的只读工具，当前工具调用协议为结构化 JSON 和 A2A。
 
 ## 导入与评测
 
@@ -66,20 +70,20 @@ flowchart LR
 python -m preflight.investigation.replay_eval
 ```
 
-在有 PREFLIGHT_KNOWLEDGE_URL 的环境运行下列命令。用版本化 Markdown 描述事故症状、根因、验证和处置。评测包含相似故障、共享依赖、知识发布时间和缺少相关证据的情况。[事故文档样例](preflight/investigation/corpus/checkout-client-timeout.md)
+历史 Agent 初始化时会导入四篇内置事故案例。也可以设置 `PREFLIGHT_KNOWLEDGE_URL`，用命令行导入自己的版本化 Markdown。原文、分段、全文检索数据和向量都保存在知识库中。[事故文档样例](preflight/investigation/corpus/checkout-client-timeout.md)
 
 ```bash
 python -m preflight.investigation.knowledge_cli import report.md
 python -m preflight.investigation.knowledge_cli show checkout-client-timeout 1
-python -m preflight.investigation.knowledge_cli evaluate examples/knowledge/retrieval-cases.yaml --top-k 2
 ```
 
 ## 开发与测试
 
-使用 Python 3.12 和 Node.js 24。设置 PREFLIGHT_DATABASE_URL 后运行 alembic upgrade head。API、Worker 和 Web 开发服务器分别运行以下命令。
+使用 Python 3.12 和 Node.js 24。先启动 PostgreSQL 并设置 `PREFLIGHT_DATABASE_URL`。安装依赖后执行迁移，再在独立终端启动 API、Worker 和前端。开发前端默认监听本机 4173 端口，并将 API 请求代理到 8000 端口。
 
 ```bash
 python -m pip install -e ".[dev]"
+alembic upgrade head
 uvicorn preflight.api:app --host 127.0.0.1 --port 8000
 python -m preflight.worker
 npm --prefix web ci
@@ -94,8 +98,8 @@ ruff format --check .
 pytest
 alembic check
 npm --prefix web run build
-npm --prefix web exec playwright install chromium
+npm --prefix web exec -- playwright install chromium
 npm --prefix web run test:e2e
 ```
 
-设计目标见 [PRD](PRD.md)。验证场景、测量结果及已知边界见 [v1.0 验证记录](docs/verification.md)。
+检索和诊断评测命令、Kubernetes 演练及数据库故障恢复结果见 [验收与评测](docs/verification.md)。

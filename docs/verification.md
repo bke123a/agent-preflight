@@ -1,6 +1,6 @@
-# v1.0 验证记录
+# 验收与评测
 
-试验时间为 2026 年 12 月 1 日。回放使用 Docker Desktop、PostgreSQL 17、pgvector 0.8.1 和 Playwright。集群测试使用独立 kind 单节点集群，包含两个 API 副本和两个 Worker 副本。结账延迟由示例服务生成，Prometheus 指标统一从真实 HTTP 请求采集。
+以下记录来自 2026 年 12 月 1 日至 8 日的回放、集群演练和离线评测。浏览器回放使用 Docker Compose、PostgreSQL 17、pgvector 0.8.1 和 Playwright。灰度演练使用 kind 单节点集群，其中运行两个 API 副本和两个 Worker 副本。Prometheus 从真实业务请求采集演练指标。数据库自动切换使用独立的三节点 kind 集群。
 
 | 范围 | 验证结果 |
 | --- | --- |
@@ -16,6 +16,11 @@
 | 观测 | Tempo 通过同一个 Trace ID 返回 Worker、三个远程 Agent 和知识检索的 span。Prometheus 查询返回实际采集的任务队列年龄。 |
 
 ## RAG 评测
+
+在独立 pgvector 数据库中设置 `PREFLIGHT_KNOWLEDGE_URL`，导入案例后执行评测。此处通配符命令使用 Bash。PowerShell 下可用 `(Get-ChildItem examples/knowledge/benchmark/*.md).FullName` 展开文件路径。
+
+    python -m preflight.investigation.knowledge_cli import preflight/investigation/corpus/*.md
+    python -m preflight.investigation.knowledge_cli evaluate examples/knowledge/retrieval-cases.yaml --top-k 2
 
 九个案例对照四篇内置事故文档。以下耗时为本机 Docker 中的一次运行，时间只含检索，引用比对使用保存的版本原文。
 
@@ -50,7 +55,7 @@
     python scripts/kind_demo.py resilience
     python -m scripts.database_failover
 
-运行以上命令会创建测试修订。resilience 会重启该演练环境的 Worker 并临时关闭历史 Agent。复现检索时，在 pgvector 环境导入内置文档，再执行 evaluate。
+前三个命令会在指定的 kind 集群创建测试修订。`resilience` 还会重启该集群的 Worker 并临时关闭历史 Agent。数据库故障脚本单独创建和回收 PostgreSQL 容器。
 
 ### PostgreSQL 故障恢复
 
@@ -62,14 +67,21 @@
 
 `smoke --continuous` 先验证故障中止和失效审批，再为健康版本发布连续两次达标的策略。在本地 kind 集群，10% 和 50% 两个阶段各记录两份互不重叠的达标快照。中止后 90 次请求全部到旧版，将健康版放量到 100% 后 90 次请求全部到新版。GitHub Actions 在独立集群运行同一套验收。
 
-    python -m preflight.investigation.knowledge_cli import preflight/investigation/corpus/checkout-client-timeout.md preflight/investigation/corpus/checkout-provider-latency.md preflight/investigation/corpus/checkout-cold-cache.md preflight/investigation/corpus/catalog-dependency-latency.md
-    python -m preflight.investigation.knowledge_cli evaluate examples/knowledge/retrieval-cases.yaml --top-k 2
-
 ## 外部服务接入和调查对照
 
 在单独的 kind 集群接入独立 `inventory-api` 仓库，通过登记 CLI 生成目标环境配置。接入检查通过，Worker 对库存 Rollout 的状态写入授权检查返回拒绝。第一份快照记录稳定版 0/1468、灰度版 76/175，灰度继续暂停在 10%。
 
 重新部署同一个库存镜像验证了两个场景。正确的 Git 注解得到「镜像核验通过」和 GitHub 文件差异。将注解改成稳定版提交后，同一个灰度镜像触发不匹配，GitHub 差异被抑制，两次观测均判定指标退化，发布保持只读。
+
+另一次库存演练在切换到只读模式后验证了旧审批失效，流量保持稳定版 90%、灰度版 10%。在按 Pod 检查采集的配置下，缺少 `pod` 标签会导致自检报告两组就绪实例的采集缺口。补齐标签后，最近两分钟的快照读取到稳定版 5,258 次请求和灰度版 611 次请求。
+
+### 模型调用与遥测补查
+
+在可执行模式下，用库存稳定版 `162a360` 和故障版 `b90dfc3` 验证代码调查。模型成功时引用了新增的 503 分支，快照记录稳定版 0/2,039 次失败、灰度版 93/206 次失败。模型超时时，工作台仍保留指标和已有证据。两种情况下，人工批准中止后平台都确认灰度权重归零。另一次把模型超时从 12 秒调到 25 秒后，约 47 秒生成调查和代码引用，灰度保持 10% 待审批。该次发布 ID 为 `6cc10b13-3730-498c-893f-ccea0e8059e1`，调查 Trace ID 为 `0a1e1f6527eac8779182198a38cdedc1`。[库存故障版代码](https://github.com/bke123a/inventory-api/blob/b90dfc3111a207537544c417e9cfd931ed7f67f1/inventory.py#L17-L25)
+
+另用独立 Prometheus 和分组指标做了受控实验，两组各 96 次请求，目标 503 在稳定版出现 0 次，在灰度版出现 48 次。补查对正确原因返回「数据支持假设」，对错误原因返回「数据未支持假设」，对缺失指标返回「缺少分组指标」。实际 Weiloo 模型也根据代码差异触发了补查。接入服务需要给两版同时提供分组指标，才能在真实灰度中复现这一验证。[分组指标约定](deployment.md#遥测补查)
+
+### 诊断对照
 
 使用当前 Weiloo 模型和 5 份预先标注的演练与合成案例，分三组发送相同候选原因和不同证据。标准答案留在评测端。命令同时统计正确诊断、证据不足时的正确保留判断、引用越界和请求耗时。
 
