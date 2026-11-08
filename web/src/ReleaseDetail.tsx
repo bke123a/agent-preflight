@@ -180,30 +180,28 @@ export function ReleaseDetail({
           </Suspense> : <p className="empty">此观察窗口暂无可绘制的指标。</p>}
         </section>
       </> : <div className="panel empty panel-loading"><Activity size={22} /><p>正在等待第一份指标快照</p></div>}
+      {observation?.investigation && <InvestigationPanel key={observation.id} result={observation.investigation}
+        release={release.id} observation={observation.id} canReadOriginal={incidentReviews} />}
       <div className="detail-bottom">
-        <div className="detail-evidence-stack">
-          {observation?.investigation && <InvestigationPanel result={observation.investigation}
-            release={release.id} observation={observation.id} canReadOriginal={incidentReviews} />}
-          <section className="panel evidence">
-            <div className="section-heading"><h3><ListChecks size={16} /> 发布证据</h3></div>
-            {observation ? <>
-              <div className="evidence-meta"><span><ShieldCheck size={16} /> 策略判断</span><code>{policy.version}</code></div>
-              <ul className="checks">{observation.checks.map((check) => <li key={check}>{check}</li>)}</ul>
-              <PolicyPreview key={observation.id} release={release.id} observation={observation.id} policy={policy} />
-              {observation.changes.map((change) => (
-                <div className="change" key={change.path}>
-                  <div className="evidence-meta"><span><GitPullRequest size={16} /> 版本变更</span>
-                    {(change.pull_request || change.revision) && <code>{change.pull_request || change.revision.slice(0, 8)}</code>}
-                  </div>
-                  <p>{change.title}</p><small><CodeXml size={13} />{change.path}</small>
-                  {change.url && <p><a href={change.url} target="_blank" rel="noreferrer">比较 GitHub 提交</a></p>}
+        <section className="panel evidence">
+          <div className="section-heading"><h3><ListChecks size={16} /> 发布证据</h3></div>
+          {observation ? <>
+            <div className="evidence-meta"><span><ShieldCheck size={16} /> 策略判断</span><code>{policy.version}</code></div>
+            <ul className="checks">{observation.checks.map((check) => <li key={check}>{check}</li>)}</ul>
+            <PolicyPreview key={observation.id} release={release.id} observation={observation.id} policy={policy} />
+            {observation.changes.map((change) => (
+              <div className="change" key={change.path}>
+                <div className="evidence-meta"><span><GitPullRequest size={16} /> 版本变更</span>
+                  {(change.pull_request || change.revision) && <code>{change.pull_request || change.revision.slice(0, 8)}</code>}
                 </div>
-              ))}
-              {observation.git_comparison && <SourceChanges evidence={observation.git_comparison} />}
-              <footer><FileText size={14} /> 快照 {observation.id.slice(0, 8)} · {dateTime(observation.created_at)}</footer>
-            </> : <p className="muted">指标评估完成后在此显示。</p>}
-          </section>
-        </div>
+                <p>{change.title}</p><small><CodeXml size={13} />{change.path}</small>
+                {change.url && <p><a href={change.url} target="_blank" rel="noreferrer">比较 GitHub 提交</a></p>}
+              </div>
+            ))}
+            {observation.git_comparison && <SourceChanges evidence={observation.git_comparison} />}
+            <footer><FileText size={14} /> 快照 {observation.id.slice(0, 8)} · {dateTime(observation.created_at)}</footer>
+          </> : <p className="muted">指标评估完成后在此显示。</p>}
+        </section>
         <section className="panel timeline-panel">
           <div className="section-heading"><h3><Clock3 size={16} /> 执行时间线</h3></div>
           <Timeline events={release.events} />
