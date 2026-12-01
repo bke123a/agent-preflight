@@ -26,6 +26,7 @@ class TargetConfig(BaseModel):
     requests_metric: str = Field(default="checkout_requests_total", pattern=METRIC)
     latency_bucket_metric: str = Field(default="checkout_duration_seconds_bucket", pattern=METRIC)
     model_diff_enabled: bool = False
+    observe_only: bool = False
     error_breakdown_metric: str | None = Field(default=None, max_length=120, pattern=METRIC)
     policy: Policy = Field(default_factory=lambda: Policy(auto_promote=False))
 

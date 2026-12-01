@@ -67,6 +67,7 @@ class ActionView(DatabaseView):
 
 
 class ReleaseDetail(ReleaseItem):
+    observe_only: bool = False
     policy: Policy
     observation: ObservationView | None
     observations: list[ObservationView]

@@ -8,7 +8,7 @@ metadata:
 {{- end }}
 {{- range $target := .Values.targets }}
 {{- $suffix := printf "%s/%s" $target.namespace $target.name | sha256sum | trunc 10 }}
-{{- range $role := list "read" "execute" }}
+{{- range $role := ternary (list "read") (list "read" "execute") ($target.observe_only | default false) }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

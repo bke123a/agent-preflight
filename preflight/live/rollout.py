@@ -21,6 +21,7 @@ class ServiceTarget:
     requests_metric: str = "checkout_requests_total"
     latency_bucket_metric: str = "checkout_duration_seconds_bucket"
     model_diff_enabled: bool = False
+    observe_only: bool = False
     error_breakdown_metric: str | None = None
 
     @property
@@ -217,6 +218,8 @@ class Argo:
             raise RolloutChanged("发布对象已不存在") from error
 
     def apply(self, command: Command) -> Applied | None:
+        if self.target.observe_only or command.binding.get("observe_only", False):
+            raise RolloutChanged("目标启用了只读观察。")
         stage = self.current(command)
         result = self.confirmed(command, stage)
         if result:

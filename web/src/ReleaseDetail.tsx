@@ -114,7 +114,7 @@ export function ReleaseDetail({
           <StageProgress weight={release.weight} stopped={release.status === "aborted"} />
         </div>
       </section>
-      {pending && (
+      {pending && !release.observe_only && (
         <section className="approval-callout">
           <div className="callout-icon"><ShieldAlert size={21} /></div>
           <div className="callout-copy"><h3>{promoting ? "等待批准继续放量" : "建议中止灰度"}</h3><p>{latest?.checks[0] ?? latest?.reason} 当前流量保持在 {release.weight}%。</p></div>
@@ -127,13 +127,16 @@ export function ReleaseDetail({
       {release.status === "paused" && (
         <section className="approval-callout hold">
           <div className="callout-icon"><CircleAlert size={21} /></div>
-          <div className="callout-copy"><h3>维持当前灰度</h3>
+          <div className="callout-copy"><h3>{release.observe_only ? "只读观察" : "维持当前灰度"}</h3>
             <p>{action?.status === "rejected" ? "发布负责人选择维持当前阶段。" : latest?.reason}</p>
           </div>
           {canOperate && <button className="button subtle" onClick={onReassess} disabled={reassessing}>
             <RefreshCw size={14} />{reassessing ? "提交中" : "重新采样"}
           </button>}
         </section>
+      )}
+      {release.observe_only && release.status !== "paused" && (
+        <p className="muted">该目标处于只读观察模式。</p>
       )}
       {release.status === "superseded" && (
         <section className="approval-callout hold">

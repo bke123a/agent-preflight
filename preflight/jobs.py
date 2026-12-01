@@ -242,10 +242,39 @@ class Worker:
                 observation_id=str(observation.id),
             )
 
-            if decision.outcome == Outcome.INSUFFICIENT:
+            regression = decision.outcome == Outcome.REGRESSION
+            if regression and self.investigation:
+                db.add(
+                    Job(
+                        release_id=release.id,
+                        observation_id=observation.id,
+                        kind=JobKind.INVESTIGATE,
+                        status=JobStatus.QUEUED,
+                        generation=release.generation,
+                        weight=release.weight,
+                    )
+                )
+            target = release.target or {}
+            argo = (
+                self.rollouts.clients.get((release.environment, release.service))
+                if self.rollouts
+                else None
+            )
+            if target.get("observe_only") or (argo and argo.target.observe_only):
+                set_status(db, release, ReleaseStatus.PAUSED)
+                record(
+                    db,
+                    release,
+                    "observation_only",
+                    "已记录评估建议，当前目标处于只读观察模式。",
+                    recommended_action={Outcome.PASS: "promote", Outcome.REGRESSION: "abort"}.get(
+                        decision.outcome, "hold"
+                    ),
+                    observation_id=str(observation.id),
+                )
+            elif decision.outcome == Outcome.INSUFFICIENT:
                 set_status(db, release, ReleaseStatus.PAUSED)
             else:
-                regression = decision.outcome == Outcome.REGRESSION
                 requires_approval = regression or not policy.auto_promote
                 action = Action(
                     release_id=release.id,
@@ -261,17 +290,6 @@ class Worker:
                 if requires_approval:
                     set_status(db, release, ReleaseStatus.APPROVAL)
                     record(db, release, "approval_requested", "已暂停继续放量，等待负责人审批。")
-                    if regression and self.investigation:
-                        db.add(
-                            Job(
-                                release_id=release.id,
-                                observation_id=observation.id,
-                                kind=JobKind.INVESTIGATE,
-                                status=JobStatus.QUEUED,
-                                generation=release.generation,
-                                weight=release.weight,
-                            )
-                        )
                 else:
                     set_status(db, release, ReleaseStatus.EXECUTING)
                     enqueue(db, release, JobKind.EXECUTE, action)
