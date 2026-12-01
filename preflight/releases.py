@@ -45,6 +45,14 @@ def enqueue(
     )
 
 
+def enqueue_assessment(db: Session, release: Release, sample_seconds: int) -> None:
+    delay = 0
+    if release.target:
+        policy = Policy.model_validate(release.policy)
+        delay = max(sample_seconds, policy.minimum_observation_seconds)
+    enqueue(db, release, JobKind.ASSESS, delay=timedelta(seconds=delay))
+
+
 def set_status(db: Session, release: Release, status: ReleaseStatus) -> None:
     release.status = status
     release.updated_at = db.scalar(select(func.clock_timestamp()))

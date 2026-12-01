@@ -18,14 +18,14 @@ from preflight.domain import (
     ReleaseStatus,
     evaluate,
 )
-from preflight.investigation.contracts import InvestigationRequest
+from preflight.investigation.contracts import InvestigationRequest, MetricsScope
 from preflight.investigation.graph import InvestigationFlow
 from preflight.live.github import GitHub
 from preflight.live.kube import DependencyUnavailable
 from preflight.live.targets import Rollouts
 from preflight.live.telemetry import Assessment, Prometheus
 from preflight.models import Action, Job, Observation
-from preflight.releases import enqueue, lock_release, record, set_status
+from preflight.releases import enqueue, enqueue_assessment, lock_release, record, set_status
 from preflight.replay import Applied, Command, ReplayPublisher, RolloutChanged
 from preflight.scenarios import SCENARIOS, metrics, scenario_changes
 
@@ -40,7 +40,9 @@ class Claim:
     kind: JobKind
 
 
-def claim_job(db: Session, lease_seconds: int) -> Claim | None:
+def claim_job(
+    db: Session, lease_seconds: int, investigation_lease_seconds: int | None = None
+) -> Claim | None:
     now = db.scalar(select(func.clock_timestamp()))
     job = db.scalar(
         select(Job)
@@ -59,6 +61,8 @@ def claim_job(db: Session, lease_seconds: int) -> Claim | None:
     job.status = JobStatus.RUNNING
     job.attempts += 1
     job.lease_token = uuid4()
+    if job.kind == JobKind.INVESTIGATE and investigation_lease_seconds is not None:
+        lease_seconds = max(lease_seconds, investigation_lease_seconds)
     job.lease_until = now + timedelta(seconds=lease_seconds)
     return Claim(job.id, job.lease_token, JobKind(job.kind))
 
@@ -92,6 +96,7 @@ class Worker:
         sample_seconds: int = 35,
         github: GitHub | None = None,
         investigation: InvestigationFlow | None = None,
+        investigation_lease_seconds: int | None = None,
     ) -> None:
         self.sessions = sessions
         self.publisher = ReplayPublisher(sessions)
@@ -101,10 +106,11 @@ class Worker:
         self.sample_seconds = sample_seconds
         self.github = github
         self.investigation = investigation
+        self.investigation_lease_seconds = investigation_lease_seconds
 
     def claim(self) -> Claim | None:
         with self.sessions.begin() as db:
-            return claim_job(db, self.lease_seconds)
+            return claim_job(db, self.lease_seconds, self.investigation_lease_seconds)
 
     def run_once(self) -> bool:
         claim = self.claim()
@@ -289,6 +295,21 @@ class Worker:
                 return
             release = lock_release(db, job.release_id)
             observation = db.get_one(Observation, job.observation_id)
+            target = release.target or {}
+            telemetry = observation.telemetry
+            scope = None
+            if (
+                target.get("error_breakdown_metric")
+                and telemetry.get("window_start")
+                and telemetry.get("window_end")
+            ):
+                scope = MetricsScope(
+                    namespace=target["namespace"],
+                    job=target.get("metrics_job", "checkout"),
+                    metric=target["error_breakdown_metric"],
+                    start=telemetry["window_start"],
+                    end=telemetry["window_end"],
+                )
             request = InvestigationRequest(
                 release_id=release.id,
                 observation_id=observation.id,
@@ -297,9 +318,11 @@ class Worker:
                 stable_revision=release.stable_revision,
                 canary_revision=release.canary_revision,
                 dependencies=(release.target or {}).get("dependencies", []),
-                telemetry=observation.telemetry,
+                telemetry=telemetry,
                 changes=observation.changes,
                 git_comparison=observation.git_comparison,
+                model_diff_enabled=(release.target or {}).get("model_diff_enabled", False),
+                metrics_scope=scope,
             )
         result = self.investigation.run(request)
         with self.sessions.begin() as db:
@@ -395,8 +418,7 @@ class Worker:
                 message = f"灰度已推进到 {receipt.weight}%，开始下一阶段评估。"
                 if receipt.binding and release.target:
                     release.target = {**release.target, **receipt.binding}
-                delay = timedelta(seconds=self.sample_seconds) if release.target else timedelta()
-                enqueue(db, release, JobKind.ASSESS, delay=delay)
+                enqueue_assessment(db, release, self.sample_seconds)
             record(
                 db,
                 release,

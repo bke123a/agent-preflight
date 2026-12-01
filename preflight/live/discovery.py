@@ -1,17 +1,16 @@
 import logging
 from dataclasses import asdict
-from datetime import timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from preflight.domain import ActionStatus, JobKind, Policy, ReleaseStatus
+from preflight.domain import ActionStatus, Policy, ReleaseStatus
 from preflight.live.kube import DependencyUnavailable, TargetMissing
 from preflight.live.rollout import Argo, ServiceTarget, Stage
 from preflight.live.targets import DEFAULT_POLICY
 from preflight.models import Action, Release
 from preflight.policies import active_policy
-from preflight.releases import enqueue, record, set_status
+from preflight.releases import enqueue_assessment, record, set_status
 
 logger = logging.getLogger(__name__)
 TERMINAL = (ReleaseStatus.PROMOTED, ReleaseStatus.ABORTED, ReleaseStatus.SUPERSEDED)
@@ -95,16 +94,12 @@ def sync_rollout(
         ):
             action.status = ActionStatus.SUPERSEDED
         set_status(db, release, ReleaseStatus.ANALYZING)
-        enqueue_sample(db, release, sample_seconds)
+        enqueue_assessment(db, release, sample_seconds)
         record(db, release, "stage_discovered", "检测到新的灰度暂停阶段。", weight=release.weight)
 
 
 def binding(target: ServiceTarget, stage: Stage) -> dict:
     return {**asdict(target), **stage.binding()}
-
-
-def enqueue_sample(db: Session, release: Release, sample_seconds: int) -> None:
-    enqueue(db, release, JobKind.ASSESS, delay=timedelta(seconds=sample_seconds))
 
 
 def create_live_release(
@@ -135,7 +130,7 @@ def create_live_release(
         canary=stage.canary.image,
         weight=stage.weight,
     )
-    enqueue_sample(db, release, sample_seconds)
+    enqueue_assessment(db, release, sample_seconds)
 
 
 def safe_sync(sessions, argo: Argo, sample_seconds: int, default: Policy) -> None:

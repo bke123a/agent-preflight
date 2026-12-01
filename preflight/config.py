@@ -1,6 +1,7 @@
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -40,6 +41,30 @@ class Settings(BaseSettings):
     oidc_scope: str = "openid profile"
     oidc_grants: dict[str, dict[str, list[str]]] = Field(default_factory=dict)
     knowledge_url: str = ""
-    model_url: str = ""
+    model_url: str = "https://ai.weiloo.com/v1"
     model_name: str = ""
-    model_token: SecretStr = SecretStr("")
+    model_token: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices("WEILOO_API_KEY", "PREFLIGHT_MODEL_TOKEN"),
+    )
+    model_timeout_seconds: float = Field(default=12, gt=0, le=30)
+
+    def model_endpoint(self) -> str | None:
+        if not self.model_name.strip():
+            return None
+        url = urlsplit(self.model_url)
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.username
+            or url.password
+            or url.query
+            or url.fragment
+        ):
+            raise ValueError("PREFLIGHT_MODEL_URL must be an HTTP(S) base URL")
+        if url.hostname == "ai.weiloo.com":
+            if url.scheme != "https":
+                raise ValueError("Weiloo requires HTTPS")
+            if not self.model_token.get_secret_value().strip():
+                raise ValueError("Set WEILOO_API_KEY when using the Weiloo model endpoint")
+        return self.model_url

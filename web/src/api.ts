@@ -64,6 +64,19 @@ export interface Investigation {
   findings: InvestigationFinding[];
   verification?: InvestigationFinding | null;
   model_status?: "disabled" | "generated" | "unavailable";
+  model_diff_status?: "disabled" | "available" | "missing" | "unavailable";
+  model_next_check?: string | null;
+  tool_result?: {
+    request: { tool: string; status_code?: number | null; error_reason?: string | null };
+    status: "supports" | "not_supported" | "missing" | "unavailable" | "observed";
+    summary: string;
+    scope?: { start: string; end: string; metric: string } | null;
+    rows: { status_code: number; error_reason: string; stable: number; canary: number }[];
+    stable_requests?: number | null;
+    canary_requests?: number | null;
+    elapsed_ms?: number | null;
+    task_id?: string | null;
+  } | null;
   synthesis?: string | null;
   synthesis_citations?: InvestigationFinding["citations"];
 }
@@ -108,6 +121,7 @@ export interface Policy {
   version: string;
   window_minutes: number;
   minimum_requests: number;
+  minimum_observation_seconds: number;
   max_error_rate: number;
   max_error_delta: number;
   max_latency_ratio: number;

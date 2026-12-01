@@ -104,3 +104,20 @@ def test_prometheus_unavailable_preserves_config_change_evidence(monkeypatch):
     finally:
         prometheus.close()
     assert revision_changes(binding)[1]["path"] == "150 ms → 35 ms"
+
+
+def test_observation_time_gate_avoids_sampling_early(monkeypatch):
+    target, stage, _ = live_command(ActionKind.PROMOTE)
+    stage = replace(stage, paused_at=(datetime.now(UTC) - timedelta(seconds=15)).isoformat())
+    binding = {**stage.binding(), "namespace": target.namespace, "repository": ""}
+    prometheus = Prometheus("http://localhost:9090", 0.1)
+
+    def unexpected_query(*_args, **_kwargs):
+        raise AssertionError("Prometheus should not be queried before the minimum observation time")
+
+    monkeypatch.setattr(prometheus, "request", unexpected_query)
+    try:
+        result = prometheus.observe(binding, Policy(minimum_observation_seconds=45))
+        assert "45 秒" in result.unavailable
+    finally:
+        prometheus.close()

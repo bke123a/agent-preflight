@@ -17,6 +17,13 @@ secrets:
   worker: ""
 
 allowDemoIdentity: false
+model:
+  baseUrl: https://ai.weiloo.com/v1
+  name: ""
+  timeoutSeconds: 12
+  existingSecret: ""
+  secretKey: WEILOO_API_KEY
+
 oidc:
   issuer: ""
   audience: ""

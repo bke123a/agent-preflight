@@ -17,6 +17,7 @@ from preflight.config import Settings
 from preflight.investigation.contracts import Citation, Finding, Investigation
 from preflight.investigation.synthesis import Synthesizer
 from preflight.jobs import Worker
+from preflight.live.github import DiffEvidence
 from preflight.models import Observation, Release
 from preflight.worker import setup_checkpoints
 
@@ -130,6 +131,29 @@ def test_model_enriches_only_known_evidence():
         )
         model.enrich(invalid, [finding])
         assert invalid.model_status == "unavailable" and invalid.synthesis is None
+        ids[:] = [2]
+        patch = DiffEvidence(
+            "inventory.py",
+            "https://github.com/team/service/blob/test/inventory.py#L1",
+            "+return 503",
+        )
+        enriched = Investigation(
+            trace_id="example", findings=[], follow_up=[], assessment="Rule result"
+        )
+        model.enrich(enriched, [finding], [patch])
+        assert enriched.synthesis_citations[0].reference == patch.reference
+        assert patch.patch not in enriched.model_dump_json()
+
+
+def test_weiloo_model_settings(monkeypatch):
+    monkeypatch.setenv("WEILOO_API_KEY", "example-key")
+    monkeypatch.setenv("PREFLIGHT_MODEL_NAME", "test-model")
+    settings = Settings(_env_file=None)
+    assert settings.model_endpoint() == "https://ai.weiloo.com/v1"
+    assert settings.model_token.get_secret_value() == "example-key"
+    assert "example-key" not in str(settings)
+    monkeypatch.delenv("PREFLIGHT_MODEL_NAME")
+    assert Settings(_env_file=None).model_endpoint() is None
 
 
 def test_manual_promotion_uses_policy_snapshot(sessions):

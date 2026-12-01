@@ -1,5 +1,7 @@
 import re
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Literal
 from urllib.parse import quote
 
@@ -11,6 +13,33 @@ FILE_LIMIT = 50
 SHA = re.compile(r"[0-9a-fA-F]{40}")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 GITHUB_API = "https://api.github.com"
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@[^\n]*", re.MULTILINE)
+DIFF_BUDGET = 8_000
+DIFF_LIMIT = 8
+CODE_SUFFIXES = {
+    ".py",
+    ".java",
+    ".go",
+    ".rs",
+    ".rb",
+    ".php",
+    ".cs",
+    ".kt",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".c",
+    ".cpp",
+    ".sql",
+}
+
+
+@dataclass(frozen=True)
+class DiffEvidence:
+    filename: str
+    reference: str
+    patch: str
 
 
 class Commit(BaseModel):
@@ -69,6 +98,51 @@ class GitHub:
             return [PullRequest.model_validate(item) for item in items]
         except (httpx.HTTPError, ValueError, TypeError):
             return None
+
+    def diff_evidence(self, comparison: GitComparison) -> list[DiffEvidence]:
+        if (
+            comparison.state not in {"ready", "partial"}
+            or comparison.relation != "ahead"
+            or not REPOSITORY.fullmatch(comparison.repository)
+            or not all(SHA.fullmatch(sha) for sha in (comparison.base, comparison.head))
+        ):
+            return []
+        path = "/repos/" + quote(comparison.repository, safe="/")
+        payload = self.request(f"{path}/compare/{comparison.base}...{comparison.head}", per_page=1)
+        if payload.get("status") != "ahead":
+            return []
+        known_paths = {item.filename for item in comparison.files}
+        evidence = []
+        remaining = DIFF_BUDGET
+        for item in payload["files"][:FILE_LIMIT]:
+            filename = item["filename"]
+            name = PurePosixPath(filename)
+            patch = item.get("patch")
+            if (
+                filename not in known_paths
+                or ".." in name.parts
+                or name.is_absolute()
+                or name.suffix not in CODE_SUFFIXES
+                or item["status"] == "removed"
+                or not isinstance(patch, str)
+            ):
+                continue
+            matches = list(HUNK.finditer(patch))
+            for index, match in enumerate(matches):
+                start, length = int(match[1]), int(match[2] or 1)
+                end = matches[index + 1].start() if index + 1 < len(matches) else len(patch)
+                hunk = patch[match.start() : end].rstrip()
+                if start == 0 or length == 0 or len(hunk) > min(2_000, remaining):
+                    continue
+                link = (
+                    f"https://github.com/{comparison.repository}/blob/{comparison.head}/"
+                    f"{quote(filename, safe='/')}#L{start}-L{start + length - 1}"
+                )
+                evidence.append(DiffEvidence(filename, link, hunk))
+                remaining -= len(hunk)
+                if len(evidence) == DIFF_LIMIT:
+                    return evidence
+        return evidence
 
     def compare(self, target: dict) -> GitComparison:
         repository = target.get("repository", "")
