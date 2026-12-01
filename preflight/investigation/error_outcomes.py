@@ -72,11 +72,16 @@ def evaluate_outcomes(result: ToolResult, samples: list[dict], revisions: dict, 
         if int(status) >= 500:
             groups.setdefault((int(status), reason), {})[revision] = count
 
-    if any(
-        total <= 0 or not isclose(total, telemetry[version]["requests"], rel_tol=0.05, abs_tol=2)
-        for version, total in totals.items()
-    ):
-        return
+    for version, total in totals.items():
+        snapshot = telemetry[version]
+        if total <= 0 or not isclose(total, snapshot["requests"], rel_tol=0.05, abs_tol=2):
+            return
+        grouped_errors = sum(counts.get(version, 0.0) for counts in groups.values())
+        if "errors" in snapshot and not isclose(
+            grouped_errors, snapshot["errors"], rel_tol=0.05, abs_tol=2
+        ):
+            result.summary = "分组 5xx 数与原观测的错误数不一致，无法验证假设。"
+            return
     result.stable_requests = round(totals["stable"], 2)
     result.canary_requests = round(totals["canary"], 2)
     check = result.request
