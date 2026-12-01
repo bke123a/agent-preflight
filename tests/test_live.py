@@ -155,13 +155,17 @@ def test_scrape_coverage_requires_each_serving_pod_to_be_fresh(monkeypatch):
         def query(endpoint, *, query, time):
             assert endpoint == "query" and time == 300
             assert "timestamp(up" in query and "<= bool 30" in query
+            assert 'result="error"' in query and 'le="+Inf"' in query
             return series
 
         monkeypatch.setattr(prometheus, "request", query)
-        assert "1/2" in prometheus.scrape_issue(target, pods, labels='job="shop"', end=300)
+        kwargs = dict(
+            labels='job="shop"', end=300, requests="requests_total", buckets="latency_bucket"
+        )
+        assert "1/2" in prometheus.scrape_issue(target, pods, **kwargs)
         series.append({"metric": {"rollout_hash": "old", "pod": "old-2"}, "value": [1, "0"]})
-        assert "1/2" in prometheus.scrape_issue(target, pods, labels='job="shop"', end=300)
+        assert "1/2" in prometheus.scrape_issue(target, pods, **kwargs)
         series[-1]["value"][1] = "1"
-        assert prometheus.scrape_issue(target, pods, labels='job="shop"', end=300) is None
+        assert prometheus.scrape_issue(target, pods, **kwargs) is None
     finally:
         prometheus.close()

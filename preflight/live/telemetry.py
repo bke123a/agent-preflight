@@ -129,7 +129,17 @@ class Prometheus:
             stable, canary = (cohort(target[key]["hash"], results) for key in ("stable", "canary"))
             issue = collection_issue(hashes, results)
             if serving_pods is not None:
-                issue = self.scrape_issue(target, serving_pods, labels=labels, end=end) or issue
+                issue = (
+                    self.scrape_issue(
+                        target,
+                        serving_pods,
+                        labels=labels,
+                        end=end,
+                        requests=requests,
+                        buckets=buckets,
+                    )
+                    or issue
+                )
         except DependencyUnavailable:
             stable = canary = Cohort(requests=0, errors=0, p95_ms=0)
             issue = "Prometheus 无法返回完整指标，保持当前灰度。"
@@ -154,12 +164,31 @@ class Prometheus:
         return Assessment(stable, canary, telemetry, revision_changes(target), issue)
 
     def scrape_issue(
-        self, target: dict, expected: dict[str, set[str]], *, labels: str, end: float
+        self,
+        target: dict,
+        expected: dict[str, set[str]],
+        *,
+        labels: str,
+        end: float,
+        requests: str,
+        buckets: str,
     ) -> str | None:
         maximum_age = target["scrape_max_age_seconds"]
-        query = (
+        health = (
             f"min by (rollout_hash,pod) ((up{{{labels}}} == bool 1) * "
             f"(time() - timestamp(up{{{labels}}}) <= bool {maximum_age}))"
+        )
+        # Each serving Pod needs a fresh request series, an error series (possibly zero),
+        # and the terminal histogram bucket to participate in the same comparison.
+        series = (
+            f"{requests}{{{labels}}}",
+            f'{requests}{{{labels},result="error"}}',
+            f'{buckets}{{{labels},le="+Inf"}}',
+        )
+        query = health + "".join(
+            f" and on (rollout_hash,pod) max by (rollout_hash,pod) "
+            f"(time() - timestamp({selector}) <= {maximum_age})"
+            for selector in series
         )
         result = self.request("query", query=query, time=end)
         fresh: dict[str, set[str]] = {}
