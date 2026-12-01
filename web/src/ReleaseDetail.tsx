@@ -7,6 +7,7 @@ import type { AuditEvent, Decision, Observation, ReleaseDetail as ReleaseRecord 
 import { clock, count, dateTime, percent, statuses } from "./presentation";
 import { SourceChanges } from "./SourceChanges";
 import { InvestigationPanel } from "./Investigation";
+import { IncidentPanel } from "./Incident";
 
 const ErrorChart = lazy(() => import("./Chart").then(({ ErrorChart }) => ({ default: ErrorChart })));
 
@@ -65,7 +66,7 @@ export function Timeline({ events }: { events: AuditEvent[] }) {
           <span className={"timeline-dot" + (event.kind === "action_confirmed" ? " success-dot" : "")} />
           <div>
             <strong>{event.message}</strong>
-            <small>{event.actor === "system" ? "系统" : "发布负责人"} · {clock(event.created_at)}</small>
+            <small>{event.actor === "system" ? "系统" : event.actor} · {clock(event.created_at)}</small>
             {typeof event.details.note === "string" && event.details.note && <p>{event.details.note}</p>}
           </div>
         </li>
@@ -76,18 +77,25 @@ export function Timeline({ events }: { events: AuditEvent[] }) {
 
 interface DetailProps {
   release: ReleaseRecord;
+  canApprove: boolean;
+  canOperate: boolean;
+  canReview: boolean;
+  incidentReviews: boolean;
   onDecision: (decision: Decision) => void;
   onReassess: () => void;
   reassessing: boolean;
   error: string | null;
 }
 
-export function ReleaseDetail({ release, onDecision, onReassess, reassessing, error }: DetailProps) {
+export function ReleaseDetail({
+  release, canApprove, canOperate, canReview, incidentReviews, onDecision, onReassess, reassessing, error,
+}: DetailProps) {
   const [snapshotId, setSnapshotId] = useState("");
   const { observation: latest, action, policy } = release;
   const snapshots = release.observations ?? [];
   const observation = snapshots.find((item) => item.id === snapshotId) ?? latest;
   const pending = action?.status === "pending" && release.status === "approval";
+  const promoting = action?.kind === "promote";
   return (
     <div className="release-detail">
       <section className="release-overview panel">
@@ -109,11 +117,11 @@ export function ReleaseDetail({ release, onDecision, onReassess, reassessing, er
       {pending && (
         <section className="approval-callout">
           <div className="callout-icon"><ShieldAlert size={21} /></div>
-          <div className="callout-copy"><h3>建议中止灰度</h3><p>{latest?.checks[0] ?? latest?.reason} 当前流量保持在 {release.weight}%。</p></div>
-          <div className="callout-actions">
+          <div className="callout-copy"><h3>{promoting ? "等待批准继续放量" : "建议中止灰度"}</h3><p>{latest?.checks[0] ?? latest?.reason} 当前流量保持在 {release.weight}%。</p></div>
+          {canApprove && <div className="callout-actions">
             <button className="button subtle" onClick={() => onDecision("reject")}>维持当前</button>
-            <button className="button danger" onClick={() => onDecision("approve")}>批准中止</button>
-          </div>
+            <button className={"button " + (promoting ? "primary" : "danger")} onClick={() => onDecision("approve")}>{promoting ? "批准放量" : "批准中止"}</button>
+          </div>}
         </section>
       )}
       {release.status === "paused" && (
@@ -122,9 +130,9 @@ export function ReleaseDetail({ release, onDecision, onReassess, reassessing, er
           <div className="callout-copy"><h3>维持当前灰度</h3>
             <p>{action?.status === "rejected" ? "发布负责人选择维持当前阶段。" : latest?.reason}</p>
           </div>
-          <button className="button subtle" onClick={onReassess} disabled={reassessing}>
+          {canOperate && <button className="button subtle" onClick={onReassess} disabled={reassessing}>
             <RefreshCw size={14} />{reassessing ? "提交中" : "重新采样"}
-          </button>
+          </button>}
         </section>
       )}
       {release.status === "superseded" && (
@@ -164,7 +172,8 @@ export function ReleaseDetail({ release, onDecision, onReassess, reassessing, er
           </Suspense> : <p className="empty">此观察窗口暂无可绘制的指标。</p>}
         </section>
       </> : <div className="panel empty panel-loading"><Activity size={22} /><p>正在等待第一份指标快照</p></div>}
-      {observation?.investigation && <InvestigationPanel result={observation.investigation} />}
+      {observation?.investigation && <InvestigationPanel result={observation.investigation}
+        release={release.id} observation={observation.id} canReadOriginal={incidentReviews} />}
       <div className="detail-bottom">
         <section className="panel evidence">
           <div className="section-heading"><h3><ListChecks size={16} /> 发布证据</h3></div>
@@ -189,6 +198,8 @@ export function ReleaseDetail({ release, onDecision, onReassess, reassessing, er
           <Timeline events={release.events} />
         </section>
       </div>
+      {incidentReviews && ["aborted", "promoted", "superseded"].includes(release.status) &&
+        <IncidentPanel release={release.id} canOperate={canOperate} canReview={canReview} />}
     </div>
   );
 }

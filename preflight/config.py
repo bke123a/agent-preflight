@@ -32,3 +32,14 @@ class Settings(BaseSettings):
     telemetry_agent_url: str = "http://agent-telemetry:8000"
     changes_agent_url: str = "http://agent-changes:8000"
     history_agent_url: str = "http://agent-history:8000"
+    rollout_targets: list[dict] = Field(default_factory=list, max_length=50)
+    oidc_issuer: str = ""
+    oidc_audience: str = ""
+    oidc_jwks_url: str = ""
+    oidc_client_id: str = ""
+    oidc_scope: str = "openid profile"
+    oidc_grants: dict[str, dict[str, list[str]]] = Field(default_factory=dict)
+    knowledge_url: str = ""
+    model_url: str = ""
+    model_name: str = ""
+    model_token: SecretStr = SecretStr("")

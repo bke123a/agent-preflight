@@ -1,0 +1,7 @@
+apiVersion: v2
+name: agent-preflight
+description: Release decision workspace with three A2A specialists
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.30.0-0"

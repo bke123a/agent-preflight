@@ -1,11 +1,30 @@
 name: agent-preflight
 
 x-backend: &backend
-  image: agent-preflight-backend:0.1.0
-  build: .
-  environment:
+  image: preflight-platform:1.0.0
+  build:
+    context: .
+    args:
+      PIP_INDEX_URL: ${PREFLIGHT_PIP_INDEX_URL:-https://pypi.org/simple}
+  environment: &backend-env
     PREFLIGHT_DATABASE_URL: postgresql+psycopg://preflight:preflight@db:5432/preflight
+    PREFLIGHT_KNOWLEDGE_URL: postgresql+psycopg://preflight:preflight@knowledge:5432/preflight
     PREFLIGHT_JOB_LEASE_SECONDS: ${PREFLIGHT_JOB_LEASE_SECONDS:-15}
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+
+x-agent: &agent
+  image: preflight-platform:1.0.0
+  pull_policy: never
+  command: ["python", "-m", "preflight.investigation.agent_server"]
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/.well-known/agent-card.json', timeout=2).close()"]
+    interval: 4s
+    timeout: 3s
+    retries: 15
 
 services:
   db:
@@ -30,6 +49,47 @@ services:
       db:
         condition: service_healthy
 
+  knowledge:
+    image: pgvector/pgvector:0.8.1-pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: preflight
+      POSTGRES_PASSWORD: preflight
+      POSTGRES_DB: preflight
+    volumes:
+      - knowledge-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U preflight -d preflight"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  agent-telemetry:
+    <<: *agent
+    environment:
+      PREFLIGHT_AGENT_ROLE: telemetry
+      PREFLIGHT_AGENT_URL: http://agent-telemetry:8000/
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+
+  agent-changes:
+    <<: *agent
+    environment:
+      PREFLIGHT_AGENT_ROLE: changes
+      PREFLIGHT_AGENT_URL: http://agent-changes:8000/
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+
+  agent-history:
+    <<: *agent
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      knowledge:
+        condition: service_healthy
+    environment:
+      <<: *backend-env
+      PREFLIGHT_AGENT_ROLE: history
+      PREFLIGHT_AGENT_URL: http://agent-history:8000/
+
   api:
     <<: *backend
     restart: unless-stopped
@@ -46,11 +106,25 @@ services:
     <<: *backend
     command: ["python", "-m", "preflight.worker"]
     restart: unless-stopped
+    environment:
+      <<: *backend-env
+      PREFLIGHT_INVESTIGATIONS_ENABLED: "true"
+      PREFLIGHT_JOB_LEASE_SECONDS: ${PREFLIGHT_JOB_LEASE_SECONDS:-30}
+      PREFLIGHT_MODEL_URL: ${PREFLIGHT_MODEL_URL:-}
+      PREFLIGHT_MODEL_NAME: ${PREFLIGHT_MODEL_NAME:-}
+      PREFLIGHT_MODEL_TOKEN: ${PREFLIGHT_MODEL_TOKEN:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
+      agent-telemetry:
+        condition: service_healthy
+      agent-changes:
+        condition: service_healthy
+      agent-history:
+        condition: service_healthy
 
   web:
+    image: preflight-workspace:1.0.0
     build:
       context: web
     restart: unless-stopped
@@ -62,3 +136,4 @@ services:
 
 volumes:
   data:
+  knowledge-data:

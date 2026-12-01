@@ -39,6 +39,9 @@ data:
       scrape_interval: 2s
       scrape_timeout: 1s
     scrape_configs:
+      - job_name: preflight
+        static_configs:
+          - targets: [api.preflight.svc:8000]
       - job_name: checkout
         kubernetes_sd_configs:
           - role: pod

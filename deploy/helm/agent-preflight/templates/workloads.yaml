@@ -1,0 +1,124 @@
+{{- $name := include "preflight.name" . -}}
+{{- range $part := list "api" "worker" "web" "telemetry" "changes" "history" }}
+{{- $agent := has $part (list "telemetry" "changes" "history") }}
+{{- $key := ternary "agent" $part $agent }}
+{{- $replicas := index $.Values.replicas $key | int }}
+{{- $clusterReader := has $part (list "api" "worker") }}
+{{- $port := ternary 80 8000 (eq $part "web") }}
+{{- $selector := printf "%s-%s" $name $part }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $selector }}
+spec:
+  replicas: {{ $replicas }}
+  selector:
+    matchLabels: {app: {{ $selector }}}
+  template:
+    metadata:
+      labels: {app: {{ $selector }}}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/config.yaml") $ | sha256sum }}
+    spec:
+      automountServiceAccountToken: {{ $clusterReader }}
+      {{- with $.Values.images.pullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if $clusterReader }}
+      serviceAccountName: {{ $selector }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: {{ $selector }}}
+      containers:
+        - name: {{ $part }}
+          image: {{ ternary $.Values.images.web $.Values.images.backend (eq $part "web") | quote }}
+          imagePullPolicy: {{ $.Values.images.pullPolicy }}
+          resources: {{- toYaml $.Values.resources | nindent 12 }}
+          {{- if eq $part "worker" }}
+          command: ["python", "-m", "preflight.worker"]
+          {{- else }}
+          {{- if $agent }}
+          command: ["python", "-m", "preflight.investigation.agent_server"]
+          {{- end }}
+          ports:
+            - containerPort: {{ $port }}
+          readinessProbe:
+            httpGet:
+              port: {{ $port }}
+              path: {{ ternary "/.well-known/agent-card.json" (ternary "/api/health" "/" (eq $part "api")) $agent }}
+          {{- end }}
+          {{- if eq $part "web" }}
+          volumeMounts:
+            - {name: proxy, mountPath: /etc/nginx/conf.d}
+          {{- else }}
+          envFrom:
+            - configMapRef: {name: {{ $name }}}
+            {{- if $clusterReader }}
+            - secretRef: {name: {{ $.Values.secrets.database }}}
+            {{- end }}
+            {{- if has $part (list "api" "history") }}
+            - secretRef: {name: {{ $.Values.secrets.knowledge }}}
+            {{- end }}
+            {{- if and (eq $part "worker") $.Values.secrets.worker }}
+            - secretRef: {name: {{ $.Values.secrets.worker }}}
+            {{- end }}
+          {{- if $agent }}
+          env:
+            - {name: PREFLIGHT_AGENT_ROLE, value: {{ $part }}}
+            - {name: PREFLIGHT_AGENT_URL, value: "http://{{ $selector }}:8000/"}
+          {{- else if and (eq $part "api") (not $.Values.allowDemoIdentity) }}
+          env:
+            {{- include "preflight.oidc" $ | nindent 12 }}
+          {{- end }}
+          {{- end }}
+      {{- if eq $part "web" }}
+      volumes:
+        - name: proxy
+          configMap:
+            name: {{ $name }}
+            items: [{key: nginx.conf, path: default.conf}]
+      {{- end }}
+{{- if ne $part "worker" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $selector }}
+spec:
+  selector: {app: {{ $selector }}}
+  ports:
+    - {port: {{ $port }}, targetPort: {{ $port }}}
+{{- end }}
+{{- if gt $replicas 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $selector }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app: {{ $selector }}}
+{{- end }}
+{{- if $agent }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $selector }}
+spec:
+  podSelector:
+    matchLabels: {app: {{ $selector }}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: {{ $name }}-worker}
+      ports: [{port: 8000, protocol: TCP}]
+{{- end }}
+{{- end }}

@@ -1,3 +1,5 @@
+import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -8,6 +10,7 @@ import httpx
 from preflight.domain import Cohort, Policy
 from preflight.live.github import GitComparison
 from preflight.live.kube import DependencyUnavailable
+from preflight.live.targets import METRIC
 
 
 @dataclass(frozen=True)
@@ -59,23 +62,25 @@ class Prometheus:
         namespace = target["namespace"]
         if not namespace or not all(ch.isalnum() or ch == "-" for ch in namespace):
             raise ValueError("Invalid Kubernetes namespace")
-        labels = (
-            f'job="checkout",namespace="{namespace}",rollout_hash=~"{"|".join(sorted(hashes))}"'
-        )
-        totals = f"sum by (rollout_hash) (increase(checkout_requests_total{{{labels}}}[{window}s]))"
+        job = json.dumps(target.get("metrics_job", "checkout"), ensure_ascii=False)
+        requests = target.get("requests_metric", "checkout_requests_total")
+        buckets = target.get("latency_bucket_metric", "checkout_duration_seconds_bucket")
+        if not all(re.fullmatch(METRIC, metric) for metric in (requests, buckets)):
+            raise ValueError("Invalid rollout metric name")
+        labels = f'job={job},namespace="{namespace}",rollout_hash=~"{"|".join(sorted(hashes))}"'
+        totals = f"sum by (rollout_hash) (increase({requests}{{{labels}}}[{window}s]))"
         errors = (
-            "sum by (rollout_hash) "
-            f'(increase(checkout_requests_total{{{labels},result="error"}}[{window}s]))'
+            f'sum by (rollout_hash) (increase({requests}{{{labels},result="error"}}[{window}s]))'
         )
         latency = (
             "histogram_quantile(0.95, sum by (rollout_hash,le) "
-            f"(increase(checkout_duration_seconds_bucket{{{labels}}}[{window}s])))"
+            f"(increase({buckets}{{{labels}}}[{window}s])))"
         )
         trend_window = min(20, max(window // 3, 4))
         trend = (
-            f'100 * sum by (rollout_hash) (rate(checkout_requests_total{{{labels},result="error"}}'
+            f'100 * sum by (rollout_hash) (rate({requests}{{{labels},result="error"}}'
             f"[{trend_window}s])) / sum by (rollout_hash) "
-            f"(rate(checkout_requests_total{{{labels}}}[{trend_window}s]))"
+            f"(rate({requests}{{{labels}}}[{trend_window}s]))"
         )
         coverage = f"min by (rollout_hash) (min_over_time(up{{{labels}}}[{min(window, 12)}s]))"
 
@@ -191,7 +196,7 @@ def revision_changes(target: dict) -> list[dict]:
     changes = [
         {
             "pull_request": "",
-            "title": "结账服务容器镜像变更",
+            "title": "服务容器镜像变更",
             "path": f"{stable['image']} → {canary['image']}",
             "source": "Kubernetes ReplicaSet 与构建注解",
             "revision": canary["commit"],

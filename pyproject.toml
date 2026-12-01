@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-preflight"
-version = "0.3.0"
+version = "1.0.0"
 description = "A canary release decision workspace"
 requires-python = ">=3.12"
 dependencies = [
@@ -21,6 +21,8 @@ dependencies = [
     "langgraph-checkpoint-postgres==3.1.0",
     "psycopg-pool==3.3.3",
     "opentelemetry-sdk==1.45.2",
+    "opentelemetry-exporter-otlp-proto-http==1.45.2",
+    "PyJWT[crypto]==2.12.1",
     "PyYAML>=6.0.2,<7",
 ]
 

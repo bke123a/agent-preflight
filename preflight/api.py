@@ -1,20 +1,25 @@
+import re
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+from preflight.auth import Authentication, Principal
 from preflight.config import Settings
 from preflight.database import connect
-from preflight.domain import ReleaseStatus
-from preflight.live.discovery import configured_target
+from preflight.domain import Policy, ReleaseStatus
+from preflight.investigation.memory import IncidentMemory
+from preflight.investigation.reviews import IncidentDraft, IncidentReviews
 from preflight.live.kube import DependencyUnavailable, Kubernetes, TargetMissing
-from preflight.live.rollout import Argo
+from preflight.live.targets import Rollouts, configured_targets
+from preflight.metrics import queue_metrics
 from preflight.models import Action, Event, Observation, Release
+from preflight.policies import active_policy, history, publish_policy
 from preflight.releases import (
     Conflict,
     Missing,
@@ -37,9 +42,25 @@ from preflight.schemas import (
 )
 
 
-def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
-    settings = Settings()
+def create_app(
+    sessions: sessionmaker[Session] | None = None, settings: Settings | None = None
+) -> FastAPI:
+    settings = settings or Settings()
     database = sessions if sessions is not None else connect(settings.database_url)
+    auth = Authentication(settings)
+    targets = configured_targets(settings) if settings.kubernetes_enabled else {}
+    memory = IncidentMemory(connect(settings.knowledge_url)) if settings.knowledge_url else None
+    reviews = IncidentReviews(memory) if memory else None
+
+    def principal(authorization: str | None = Header(default=None)) -> Principal:
+        return auth.authenticate(authorization)
+
+    def authorized_release(db: Session, release_id: UUID, user: Principal, permission: str):
+        release = db.get(Release, release_id)
+        if release is None:
+            raise Missing("找不到这条发布记录。")
+        user.require(permission, release.environment, release.service)
+        return release
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -53,19 +74,20 @@ def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
                 settings.kubernetes_credentials,
                 settings.cluster_timeout_seconds,
             )
-            _app.state.argo = Argo(kube, configured_target(settings))
+            _app.state.rollouts = Rollouts.connect(kube, targets)
         try:
             yield
         finally:
             if kube:
                 kube.close()
 
-    app = FastAPI(title="Agent Preflight", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="Agent Preflight", version="1.0.0", lifespan=lifespan)
 
     def check_target(release: Release, action: Action) -> None:
-        argo = getattr(app.state, "argo", None)
-        if argo is None:
+        rollouts = getattr(app.state, "rollouts", None)
+        if rollouts is None:
             raise DependencyUnavailable("集群连接未配置。")
+        argo = rollouts.for_binding(release.target)
         try:
             stage = argo.read()
         except TargetMissing as error:
@@ -111,8 +133,12 @@ def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
             "mode": "kubernetes" if settings.kubernetes_enabled else "replay",
         }
 
+    @app.get("/metrics", include_in_schema=False)
+    def metrics(db: Session = Depends(transaction)) -> Response:
+        return Response(queue_metrics(db), media_type="text/plain; version=0.0.4")
+
     @app.get("/api/v1/scenarios")
-    def scenarios() -> list[ScenarioView]:
+    def scenarios(user: Principal = Depends(principal)) -> list[ScenarioView]:
         if not settings.replay_enabled:
             return []
         return [
@@ -120,35 +146,103 @@ def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
                 key=item.key, service=item.service, title=item.title, description=item.description
             )
             for item in SCENARIOS.values()
+            if user.allows("read", "沙箱环境", item.service)
+            and user.allows("operate", "沙箱环境", item.service)
         ]
+
+    @app.get("/api/auth/config")
+    def auth_config() -> dict:
+        return {
+            "enabled": auth.jwks is not None,
+            "issuer": settings.oidc_issuer,
+            "client_id": settings.oidc_client_id,
+            "scope": settings.oidc_scope,
+            "incident_reviews": reviews is not None,
+        }
+
+    @app.get("/api/v1/me")
+    def identity(user: Principal = Depends(principal)) -> dict:
+        return {"actor": user.actor, "grants": user.grants}
+
+    @app.get("/api/v1/targets")
+    def list_targets(user: Principal = Depends(principal), db: Session = Depends(transaction)):
+        return [
+            {
+                "namespace": namespace,
+                "service": service,
+                "policy": active_policy(db, namespace, service, item.policy),
+            }
+            for (namespace, service), item in targets.items()
+            if user.allows("read", namespace, service)
+        ]
+
+    def target_policy(namespace: str, service: str, user: Principal, permission: str) -> Policy:
+        user.require(permission, namespace, service)
+        target = targets.get((namespace, service))
+        if target is None:
+            raise Missing("找不到此灰度服务。")
+        return target.policy
+
+    @app.get("/api/v1/targets/{namespace}/{service}/policies")
+    def policy_history(
+        namespace: str,
+        service: str,
+        user: Principal = Depends(principal),
+        db: Session = Depends(transaction),
+    ):
+        default = target_policy(namespace, service, user, "read")
+        return {
+            "default": default,
+            "revisions": list(db.scalars(history(namespace, service).limit(50))),
+        }
+
+    @app.post("/api/v1/targets/{namespace}/{service}/policies", status_code=201)
+    def update_policy(
+        namespace: str,
+        service: str,
+        policy: Policy,
+        user: Principal = Depends(principal),
+        db: Session = Depends(transaction),
+    ):
+        default = target_policy(namespace, service, user, "configure")
+        with db.begin():
+            return publish_policy(db, namespace, service, policy, default, user.actor)
 
     @app.get("/api/v1/releases")
     def releases(
         status: ReleaseStatus | None = None,
         limit: int = Query(default=50, ge=1, le=100),
+        user: Principal = Depends(principal),
         db: Session = Depends(transaction),
     ) -> list[ReleaseItem]:
         query = select(Release).order_by(Release.created_at.desc(), Release.id.desc()).limit(limit)
         if status:
             query = query.where(Release.status == status)
-        return [ReleaseItem.model_validate(item) for item in db.scalars(query)]
+        return [
+            ReleaseItem.model_validate(item) for item in db.scalars(user.filter_releases(query))
+        ]
 
     @app.post("/api/v1/releases", status_code=201)
-    def replay(payload: ReplayRequest, db: Session = Depends(transaction)) -> ReleaseItem:
+    def replay(
+        payload: ReplayRequest,
+        user: Principal = Depends(principal),
+        db: Session = Depends(transaction),
+    ) -> ReleaseItem:
         if not settings.replay_enabled:
             raise Missing("此环境使用 Kubernetes 发布。")
         scenario = SCENARIOS.get(payload.scenario)
         if scenario is None:
             raise Missing("找不到该发布案例。")
+        user.require("operate", "沙箱环境", scenario.service)
         with db.begin():
-            return ReleaseItem.model_validate(create_release(db, scenario))
+            return ReleaseItem.model_validate(create_release(db, scenario, user.actor))
 
     @app.get("/api/v1/releases/{release_id}")
-    def release_detail(release_id: UUID, db: Session = Depends(transaction)) -> ReleaseDetail:
+    def release_detail(
+        release_id: UUID, user: Principal = Depends(principal), db: Session = Depends(transaction)
+    ) -> ReleaseDetail:
         db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-        release = db.get(Release, release_id)
-        if release is None:
-            raise Missing("找不到这条发布记录。")
+        release = authorized_release(db, release_id, user, "read")
         observations = [
             ObservationView.model_validate(item)
             for item in db.scalars(
@@ -176,35 +270,107 @@ def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
             events=[EventView.model_validate(event) for event in events],
         )
 
+    @app.get("/api/v1/releases/{release_id}/observations/{observation_id}/citation")
+    def citation(
+        release_id: UUID,
+        observation_id: UUID,
+        reference: str = Query(max_length=180),
+        user: Principal = Depends(principal),
+        db: Session = Depends(transaction),
+    ) -> Response:
+        release = authorized_release(db, release_id, user, "read")
+        observation = db.get(Observation, observation_id)
+        match = re.fullmatch(r"incident:([\w-]+)@([\w.-]+)#L(\d+)-L(\d+)", reference)
+        if not memory or not match or not observation or observation.release_id != release_id:
+            raise Missing("找不到此历史引用。")
+        findings = (observation.investigation or {}).get("findings", [])
+        if not any(
+            item["reference"] == reference for finding in findings for item in finding["citations"]
+        ):
+            raise Missing("找不到此历史引用。")
+        markdown = memory.get(match[1], match[2], f"{release.environment}/{release.service}")
+        if markdown is None:
+            raise Missing("找不到此历史原文。")
+        return Response(markdown, media_type="text/plain")
+
+    def incident_release(db: Session, release_id: UUID, user: Principal, permission: str):
+        release = authorized_release(db, release_id, user, permission)
+        if reviews is None:
+            raise Missing("未配置事故记忆库。")
+        if release.status not in {
+            ReleaseStatus.PROMOTED,
+            ReleaseStatus.ABORTED,
+            ReleaseStatus.SUPERSEDED,
+        }:
+            raise Conflict("发布结束后可以提交事故记录。")
+        return release
+
+    @app.get("/api/v1/releases/{release_id}/incident")
+    def incident(
+        release_id: UUID, user: Principal = Depends(principal), db: Session = Depends(transaction)
+    ):
+        incident_release(db, release_id, user, "read")
+        return reviews.latest(release_id)
+
+    @app.post("/api/v1/releases/{release_id}/incident", status_code=201)
+    def submit_incident(
+        release_id: UUID,
+        draft: IncidentDraft,
+        user: Principal = Depends(principal),
+        db: Session = Depends(transaction),
+    ):
+        incident_release(db, release_id, user, "operate")
+        return reviews.submit(release_id, draft, user.actor)
+
+    @app.post("/api/v1/releases/{release_id}/incident/{revision}/publish")
+    def publish_incident(
+        release_id: UUID,
+        revision: int,
+        user: Principal = Depends(principal),
+        db: Session = Depends(transaction),
+    ):
+        release = incident_release(db, release_id, user, "review")
+        return reviews.publish(release, revision, user.actor)
+
     @app.post("/api/v1/releases/{release_id}/actions/{action_id}/decision")
     def decision(
         release_id: UUID,
         action_id: UUID,
         payload: ApprovalRequest,
+        user: Principal = Depends(principal),
         db: Session = Depends(transaction),
     ) -> ActionView:
         with db.begin():
+            authorized_release(db, release_id, user, "approve")
             action = decide_action(
                 db,
                 release_id,
                 action_id,
                 payload.observation_id,
                 payload.decision,
-                "release-owner",
+                user.actor,
                 payload.note.strip(),
                 check_target,
+                payload.evidence_version,
             )
             return ActionView.model_validate(action)
 
     @app.post("/api/v1/releases/{release_id}/reassess")
-    def sample(release_id: UUID, db: Session = Depends(transaction)) -> ReleaseItem:
+    def sample(
+        release_id: UUID, user: Principal = Depends(principal), db: Session = Depends(transaction)
+    ) -> ReleaseItem:
         with db.begin():
-            return ReleaseItem.model_validate(reassess(db, release_id))
+            authorized_release(db, release_id, user, "operate")
+            return ReleaseItem.model_validate(reassess(db, release_id, user.actor))
 
     @app.get("/api/v1/audit")
-    def audit(db: Session = Depends(transaction)) -> list[AuditEntry]:
+    def audit(
+        user: Principal = Depends(principal), db: Session = Depends(transaction)
+    ) -> list[AuditEntry]:
         records = db.execute(
-            select(Event, Release.service).join(Release).order_by(Event.id.desc()).limit(80)
+            user.filter_releases(
+                select(Event, Release.service).join(Release).order_by(Event.id.desc()).limit(80)
+            )
         )
         return [
             AuditEntry(**EventView.model_validate(event).model_dump(), service=service)

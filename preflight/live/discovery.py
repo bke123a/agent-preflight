@@ -1,5 +1,4 @@
 import logging
-import re
 from dataclasses import asdict
 from datetime import timedelta
 
@@ -9,27 +8,13 @@ from sqlalchemy.orm import Session
 from preflight.domain import ActionStatus, JobKind, Policy, ReleaseStatus
 from preflight.live.kube import DependencyUnavailable, TargetMissing
 from preflight.live.rollout import Argo, ServiceTarget, Stage
+from preflight.live.targets import DEFAULT_POLICY
 from preflight.models import Action, Release
+from preflight.policies import active_policy
 from preflight.releases import enqueue, record, set_status
 
 logger = logging.getLogger(__name__)
 TERMINAL = (ReleaseStatus.PROMOTED, ReleaseStatus.ABORTED, ReleaseStatus.SUPERSEDED)
-
-
-def configured_target(settings) -> ServiceTarget:
-    repo = settings.github_repository
-    if repo and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-        raise ValueError("PREFLIGHT_GITHUB_REPOSITORY must use owner/repository")
-    return ServiceTarget(
-        namespace=settings.rollout_namespace,
-        name=settings.rollout_name,
-        route=settings.rollout_route,
-        canary_service=settings.rollout_canary_service,
-        stable_service=settings.rollout_stable_service,
-        container=settings.rollout_container,
-        repository=repo,
-        dependencies=tuple(settings.rollout_dependencies),
-    )
 
 
 def invalidate(db: Session, release: Release, reason: str) -> None:
@@ -45,7 +30,9 @@ def invalidate(db: Session, release: Release, reason: str) -> None:
     record(db, release, "release_superseded", reason)
 
 
-def sync_rollout(db: Session, argo: Argo, sample_seconds: int) -> None:
+def sync_rollout(
+    db: Session, argo: Argo, sample_seconds: int, default: Policy = DEFAULT_POLICY
+) -> None:
     target = argo.target
     # One reconciler per rollout, including when worker processes are replicated.
     key = f"preflight/{target.namespace}/{target.name}"
@@ -78,7 +65,7 @@ def sync_rollout(db: Session, argo: Argo, sample_seconds: int) -> None:
     release = db.scalar(select(Release).where(Release.external_key == stage.key).with_for_update())
     if release is None:
         if stage.can_assess:
-            create_live_release(db, argo.target, stage, sample_seconds)
+            create_live_release(db, target, stage, sample_seconds, default)
         return
     if release.status in (*TERMINAL, ReleaseStatus.EXECUTING):
         return
@@ -121,7 +108,7 @@ def enqueue_sample(db: Session, release: Release, sample_seconds: int) -> None:
 
 
 def create_live_release(
-    db: Session, target: ServiceTarget, stage: Stage, sample_seconds: int
+    db: Session, target: ServiceTarget, stage: Stage, sample_seconds: int, default: Policy
 ) -> None:
     release = Release(
         source="kubernetes",
@@ -135,9 +122,7 @@ def create_live_release(
         status=ReleaseStatus.ANALYZING,
         weight=stage.weight,
         generation=stage.step,
-        policy=Policy(
-            version="kubernetes-checkout-v1", window_minutes=2, minimum_requests=30
-        ).model_dump(mode="json"),
+        policy=active_policy(db, target.namespace, target.name, default).model_dump(mode="json"),
     )
     db.add(release)
     db.flush()
@@ -153,9 +138,9 @@ def create_live_release(
     enqueue_sample(db, release, sample_seconds)
 
 
-def safe_sync(sessions, argo: Argo, sample_seconds: int) -> None:
+def safe_sync(sessions, argo: Argo, sample_seconds: int, default: Policy) -> None:
     try:
         with sessions.begin() as db:
-            sync_rollout(db, argo, sample_seconds)
+            sync_rollout(db, argo, sample_seconds, default)
     except (DependencyUnavailable, KeyError, ValueError, StopIteration) as error:
         logger.warning("Rollout discovery will retry: %s", error)

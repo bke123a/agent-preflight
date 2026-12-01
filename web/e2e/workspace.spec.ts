@@ -7,11 +7,24 @@ test("approves a regression and reaches the confirmed sandbox result", async ({ 
   await page.getByRole("button", { name: "开始回放" }).click();
   await expect(page.getByRole("heading", { name: "checkout-api" })).toBeVisible();
   await expect(page.getByRole("img", { name: /错误率趋势/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "异常发布调查" })).toBeVisible({ timeout: 15_000 });
   await page.getByRole("button", { name: "批准中止" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("textbox", { name: /审批备注/ }).fill("核对支付超时和变更记录");
   await dialog.getByRole("button", { name: "确认", exact: true }).click();
   await expect(page.getByText("灰度已中止，流量已回到稳定版。")).toBeVisible({ timeout: 10_000 });
+
+  await page.getByRole("button", { name: "填写事故复盘" }).click();
+  await page.getByLabel("标题", { exact: true }).fill("结账灰度超时复盘");
+  await page.getByLabel("现场症状").fill("新版支付失败率高于稳定版。");
+  await page.getByLabel("已确认的根因").fill("灰度版客户端超时比渠道处理耗时短。");
+  await page.getByLabel("验证方法").fill("同一渠道旧版保持正常，检查支付配置。");
+  await page.getByLabel("处置及结果").fill("中止灰度后流量回到稳定版。");
+  await page.getByLabel("新版错误率升高").check();
+  await page.getByRole("button", { name: "提交复核" }).click();
+  await expect(page.getByText("结账灰度超时复盘 · v1 · 待复核")).toBeVisible();
+  await page.getByRole("button", { name: "复核通过并入库" }).click();
+  await expect(page.getByText("结账灰度超时复盘 · v1 · 已入库")).toBeVisible();
 
   await page.getByRole("button", { name: "审计记录" }).click();
   await expect(page.getByRole("button", { name: /灰度已中止，流量已回到稳定版/ }).first()).toBeVisible();

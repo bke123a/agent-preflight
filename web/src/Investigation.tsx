@@ -1,17 +1,27 @@
 import { Workflow } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { api } from "./api";
 import type { Investigation } from "./api";
 
 const names = { telemetry: "遥测 Agent", changes: "变更 Agent", history: "历史案例 Agent" };
 
-export function InvestigationPanel({ result }: { result: Investigation }) {
+export function InvestigationPanel({ result, release, observation, canReadOriginal }: {
+  result: Investigation; release: string; observation: string; canReadOriginal: boolean;
+}) {
+  const original = useMutation({ mutationFn: (reference: string) => api.citation(release, observation, reference) });
   return (
     <section className="panel evidence investigation-panel">
       <div className="section-heading"><h3><Workflow size={16} />异常发布调查</h3></div>
       <p>{result.assessment}</p>
+      {result.model_status === "generated" && <div className="investigation-follow-up">
+        <h4>模型提出的待验证假设</h4><p>{result.synthesis}</p>
+        <ul>{result.synthesis_citations?.map((item) => <li key={item.title + item.reference}>{item.title}</li>)}</ul>
+      </div>}
+      {result.model_status === "unavailable" && <p className="muted">模型暂不可用，已保留 Agent 调查证据。</p>}
       <div className="investigation-findings">
         {result.findings.map((finding) => (
           <article key={finding.role}>
-            <h4>{names[finding.role]}</h4>
+            <h4>{names[finding.role]}{finding.state === "unavailable" ? " · 暂不可用" : finding.degraded ? " · 降级" : ""}</h4>
             <p>{finding.summary}</p>
             {finding.citations.map((citation) => (
               <details key={citation.title + citation.reference}>
@@ -20,6 +30,13 @@ export function InvestigationPanel({ result }: { result: Investigation }) {
                 {citation.reference.startsWith("https://github.com/") ?
                   <a href={citation.reference} target="_blank" rel="noreferrer">查看提交</a> :
                   <code>{citation.reference}</code>}
+                {canReadOriginal && citation.reference.startsWith("incident:") &&
+                  <button className="button outline" disabled={original.isPending}
+                    onClick={() => original.mutate(citation.reference)}>查看版本原文</button>}
+                {original.variables === citation.reference && original.isSuccess &&
+                  <pre className="incident-original">{original.data}</pre>}
+                {original.variables === citation.reference && original.isError &&
+                  <p className="inline-error" role="alert">{original.error.message}</p>}
               </details>
             ))}
             {finding.task_id && <small title={finding.task_id}>A2A 任务 {finding.task_id.slice(0, 8)} · {finding.elapsed_ms} ms</small>}

@@ -50,12 +50,13 @@ class JobStatus(StrEnum):
 
 class Policy(BaseModel):
     model_config = ConfigDict(frozen=True)
-    version: str = "baseline-v1"
+    version: str = Field(default="baseline-v1", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$")
     window_minutes: int = Field(default=15, gt=0)
     minimum_requests: int = Field(default=200, gt=0)
     max_error_rate: float = Field(default=2.0, gt=0, le=100)
     max_error_delta: float = Field(default=1.0, gt=0, le=100)
     max_latency_ratio: float = Field(default=1.5, gt=1)
+    auto_promote: bool = True
 
 
 class Cohort(BaseModel):

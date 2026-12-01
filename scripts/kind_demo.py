@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -12,9 +13,10 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFESTS = ROOT / "deploy" / "kind"
-CLUSTER = "agent-preflight"
+CLUSTER = os.getenv("PREFLIGHT_KIND_CLUSTER", "agent-preflight")
 CONTEXT = f"kind-{CLUSTER}"
-API = "http://127.0.0.1:8082/api/v1"
+WEB_PORT = int(os.getenv("PREFLIGHT_KIND_PORT", "8082"))
+API = f"http://127.0.0.1:{WEB_PORT}/api/v1"
 ARGO = "v1.8.3"
 ISTIO = "1.25.5"
 NODE = "kindest/node:v1.32.2"
@@ -108,8 +110,18 @@ def build_images():
             checkout_image(version),
             str(ROOT / "examples" / "checkout"),
         )
-    run("docker", "build", "--platform", "linux/amd64", "-t", "preflight-platform:0.3.0", ".")
-    run("docker", "build", "--platform", "linux/amd64", "-t", "preflight-workspace:0.3.0", "web")
+    run(
+        "docker",
+        "build",
+        "--platform",
+        "linux/amd64",
+        "--build-arg",
+        f"PIP_INDEX_URL={os.getenv('PREFLIGHT_PIP_INDEX_URL', 'https://pypi.org/simple')}",
+        "-t",
+        "preflight-platform:1.0.0",
+        ".",
+    )
+    run("docker", "build", "--platform", "linux/amd64", "-t", "preflight-workspace:1.0.0", "web")
 
 
 def install(reuse_images):
@@ -117,19 +129,25 @@ def install(reuse_images):
         checked_image(image)
     clusters = run("kind", "get", "clusters", capture=True).decode().splitlines()
     if CLUSTER not in clusters:
-        run(
-            "kind",
-            "create",
-            "cluster",
-            "--name",
-            CLUSTER,
-            "--image",
-            NODE,
-            "--config",
-            str(MANIFESTS / "cluster.yaml"),
-            "--wait",
-            "120s",
-        )
+        config = (MANIFESTS / "cluster.yaml").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cluster.yaml"
+            path.write_text(
+                config.replace("hostPort: 8082", f"hostPort: {WEB_PORT}"), encoding="utf-8"
+            )
+            run(
+                "kind",
+                "create",
+                "cluster",
+                "--name",
+                CLUSTER,
+                "--image",
+                NODE,
+                "--config",
+                str(path),
+                "--wait",
+                "120s",
+            )
 
     if not reuse_images:
         build_images()
@@ -138,8 +156,8 @@ def install(reuse_images):
         *BASE_IMAGES[1:6],
         "pgvector/pgvector:0.8.1-pg17",
         *(checkout_image(version) for version in VERSIONS),
-        "preflight-platform:0.3.0",
-        "preflight-workspace:0.3.0",
+        "preflight-platform:1.0.0",
+        "preflight-workspace:1.0.0",
     ):
         load_image(image)
 
@@ -154,8 +172,21 @@ def install(reuse_images):
     )
     with tempfile.TemporaryDirectory() as directory:
         manifest = Path(directory) / "argo.yaml"
-        run("curl", "-fsSL", "--retry", "2", "--max-time", "60", argo_url, "-o", str(manifest))
-        yaml = manifest.read_text(encoding="utf-8")
+        local_manifest = os.getenv("PREFLIGHT_ARGO_MANIFEST")
+        if not local_manifest:
+            run(
+                "curl",
+                "-fsSL",
+                "--retry",
+                "2",
+                "--retry-all-errors",
+                "--max-time",
+                "60",
+                argo_url,
+                "-o",
+                str(manifest),
+            )
+        yaml = Path(local_manifest or manifest).read_text(encoding="utf-8")
         image = "quay.io/argoproj/argo-rollouts:latest"
         if image not in yaml and f"quay.io/argoproj/argo-rollouts:{ARGO}" not in yaml:
             raise RuntimeError("Argo manifest controller image changed")
@@ -219,7 +250,7 @@ def install(reuse_images):
         "preflight",
         "wait",
         "--for=condition=complete",
-        "job/preflight-migrate-v03",
+        "job/preflight-migrate-v10",
         "--timeout=120s",
     )
     apply("application.yaml")
@@ -231,7 +262,7 @@ def install(reuse_images):
         ("checkout", "checkout-traffic"),
     ):
         kubectl("-n", namespace, "rollout", "status", f"deployment/{deployment}", "--timeout=120s")
-    print("Workspace ready: http://127.0.0.1:8082/")
+    print(f"Workspace ready: http://127.0.0.1:{WEB_PORT}/")
 
 
 def publish(version):
@@ -316,6 +347,7 @@ def decide(release):
         f"/releases/{release['id']}/actions/{release['action']['id']}/decision",
         {
             "observation_id": release["observation"]["id"],
+            "evidence_version": release["observation"].get("evidence_version"),
             "decision": "approve",
             "note": "kind smoke",
         },
@@ -357,7 +389,19 @@ def smoke():
 
     known = {item["id"] for item in call("/releases")}
     publish("v2-bad")
-    broken = wait_for(lambda: settled(known, "approval"), "regression approval")
+
+    def surveyed():
+        release = settled(known, "approval")
+        return release if release and release["observation"].get("investigation") else None
+
+    broken = wait_for(surveyed, "regression approval with A2A evidence")
+    investigation = broken["observation"]["investigation"]
+    if any(
+        finding["state"] != "done" or not finding["task_id"]
+        for finding in investigation["findings"]
+    ):
+        raise RuntimeError(f"Incomplete investigation: {investigation}")
+    print(f"A2A investigation trace: {investigation['trace_id']}", flush=True)
     observed = broken["observation"]["telemetry"]
     if observed["canary"]["error_rate"] <= 2 or observed["stable"]["error_rate"] > 2:
         raise RuntimeError(f"Unexpected error rates: {observed['stable']}, {observed['canary']}")
@@ -398,6 +442,46 @@ def smoke():
     print("Kind smoke passed: abort, supersession, and promotion.", flush=True)
 
 
+def resilience():
+    known = {item["id"] for item in call("/releases")}
+    history = get("-n", "preflight", "get", "deployment", "agent-history")
+    replicas = history["spec"]["replicas"]
+    try:
+        kubectl("-n", "preflight", "scale", "deployment/agent-history", "--replicas=0")
+        kubectl(
+            "-n",
+            "preflight",
+            "wait",
+            "--for=delete",
+            "pod",
+            "-l",
+            "app=agent-history",
+            "--timeout=60s",
+        )
+        publish("v2-bad")
+        kubectl("-n", "preflight", "delete", "pod", "-l", "app=worker", "--wait=false")
+
+        def degraded():
+            release = settled(known, "approval")
+            if release and release["observation"].get("investigation"):
+                return release
+            return None
+
+        release = wait_for(degraded, "worker restart and degraded investigation")
+        findings = release["observation"]["investigation"]["findings"]
+        states = {finding["role"]: finding["state"] for finding in findings}
+        if states != {"telemetry": "done", "changes": "done", "history": "unavailable"}:
+            raise RuntimeError(f"Unexpected agent states: {states}")
+        if release["weight"] != 10:
+            raise RuntimeError("A degraded investigation changed canary traffic")
+        decide(release)
+        wait_for(lambda: settled(known, "aborted"), "abort during agent outage")
+        print(f"Worker restart and agent degradation verified: {release['id']}", flush=True)
+    finally:
+        kubectl("-n", "preflight", "scale", "deployment/agent-history", f"--replicas={replicas}")
+        kubectl("-n", "preflight", "rollout", "status", "deployment/agent-history", "--timeout=60s")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -406,13 +490,16 @@ def main():
     start = commands.add_parser("publish")
     start.add_argument("version", choices=VERSIONS)
     commands.add_parser("smoke")
+    commands.add_parser("resilience")
     args = parser.parse_args()
     if args.command == "up":
         install(args.reuse_images)
     elif args.command == "publish":
         publish(args.version)
-    else:
+    elif args.command == "smoke":
         smoke()
+    else:
+        resilience()
 
 
 if __name__ == "__main__":

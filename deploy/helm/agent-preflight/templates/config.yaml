@@ -1,0 +1,28 @@
+{{- $name := include "preflight.name" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+data:
+  PREFLIGHT_KUBERNETES_ENABLED: "true"
+  PREFLIGHT_REPLAY_ENABLED: "false"
+  PREFLIGHT_INVESTIGATIONS_ENABLED: "true"
+  PREFLIGHT_ROLLOUT_TARGETS: {{ required "targets must contain at least one Rollout" .Values.targets | mustToJson | quote }}
+  PREFLIGHT_PROMETHEUS_URL: {{ .Values.prometheusUrl | quote }}
+  PREFLIGHT_JOB_LEASE_SECONDS: {{ .Values.jobLeaseSeconds | quote }}
+  PREFLIGHT_SAMPLE_SECONDS: {{ .Values.sampleSeconds | quote }}
+  PREFLIGHT_TELEMETRY_AGENT_URL: "http://{{ $name }}-telemetry:8000"
+  PREFLIGHT_CHANGES_AGENT_URL: "http://{{ $name }}-changes:8000"
+  PREFLIGHT_HISTORY_AGENT_URL: "http://{{ $name }}-history:8000"
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.otlpEndpoint | quote }}
+  nginx.conf: |
+    server {
+      listen 80;
+      root /usr/share/nginx/html;
+      location /api/ {
+        proxy_pass http://{{ $name }}-api:8000;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 20s;
+      }
+      location / { try_files $uri $uri/ /index.html; }
+    }

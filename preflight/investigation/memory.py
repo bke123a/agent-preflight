@@ -1,7 +1,10 @@
 from datetime import UTC, datetime
 from importlib.resources import files
 
+from opentelemetry import trace
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 from preflight.investigation.documents import IncidentDocument, parse_document
 from preflight.investigation.search import (
@@ -26,6 +29,7 @@ CREATE TABLE IF NOT EXISTS incident_documents (
     dependencies text[] NOT NULL,
     markdown text NOT NULL,
     digest text NOT NULL,
+    scope text NOT NULL DEFAULT '',
     PRIMARY KEY (source, version)
 )
 """
@@ -59,7 +63,27 @@ class IncidentMemory:
             db.execute(text("SELECT pg_advisory_xact_lock(43290718)"))
             db.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
             db.execute(text(DOCUMENT_SCHEMA))
+            db.execute(
+                text(
+                    "ALTER TABLE incident_documents ADD COLUMN IF NOT EXISTS "
+                    "scope text NOT NULL DEFAULT ''"
+                )
+            )
             db.execute(text(SECTION_SCHEMA))
+            db.execute(
+                text("""
+                CREATE TABLE IF NOT EXISTS incident_reviews (
+                    release_id uuid NOT NULL,
+                    revision integer NOT NULL,
+                    author text NOT NULL,
+                    draft jsonb NOT NULL,
+                    submitted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                    reviewer text,
+                    published_at timestamptz,
+                    PRIMARY KEY (release_id, revision)
+                )
+            """)
+            )
             db.execute(
                 text("""
                 CREATE INDEX IF NOT EXISTS ix_incident_section_terms
@@ -83,76 +107,80 @@ class IncidentMemory:
             )
 
     def import_documents(self, documents: list[IncidentDocument]) -> int:
-        inserted = 0
         with self.sessions.begin() as db:
-            for doc in sorted(
-                documents, key=lambda doc: (doc.metadata.source, doc.metadata.version)
-            ):
-                meta = doc.metadata.model_dump(exclude={"signals"})
-                params = {**meta, "markdown": doc.markdown, "digest": doc.digest}
-                stored = db.execute(
-                    text("""
-                    INSERT INTO incident_documents
-                        (source, version, service, title, available_at, expires_at,
-                         dependencies, markdown, digest)
-                    VALUES
-                        (:source, :version, :service, :title, :available_at, :expires_at,
-                         :dependencies, :markdown, :digest)
-                    ON CONFLICT (source, version) DO NOTHING
-                    RETURNING source
-                """),
-                    params,
-                ).scalar()
-                if stored is None:
-                    digest = db.execute(
-                        text("""
-                        SELECT digest FROM incident_documents
-                        WHERE source = :source AND version = :version
-                    """),
-                        meta,
-                    ).scalar_one()
-                    if digest != doc.digest:
-                        raise RevisionConflict(
-                            f"{doc.metadata.source}@{doc.metadata.version} already exists "
-                            "with different content. Import a new version."
-                        )
-                    continue
+            return sum(
+                self.store(db, doc)
+                for doc in sorted(
+                    documents, key=lambda doc: (doc.metadata.source, doc.metadata.version)
+                )
+            )
 
-                for section in doc.sections:
-                    terms = [
-                        *doc.metadata.signals,
-                        *tokens(f"{doc.metadata.title} {section.body}"),
-                    ]
-                    db.execute(
-                        text("""
-                        INSERT INTO incident_sections
-                            (source, version, kind, start_line, end_line, body, terms, embedding)
-                        VALUES
-                            (:source, :version, :kind, :start_line, :end_line, :body,
-                             to_tsvector('simple', :terms), CAST(:embedding AS vector))
-                    """),
-                        {
-                            "source": doc.metadata.source,
-                            "version": doc.metadata.version,
-                            "kind": section.kind,
-                            "start_line": section.start_line,
-                            "end_line": section.end_line,
-                            "body": section.body,
-                            "terms": " ".join(terms),
-                            "embedding": vector(terms),
-                        },
-                    )
-                inserted += 1
-        return inserted
+    def store(self, db: Session, doc: IncidentDocument, scope: str = "") -> bool:
+        meta = doc.metadata.model_dump(exclude={"signals"})
+        params = {**meta, "markdown": doc.markdown, "digest": doc.digest, "scope": scope}
+        stored = db.execute(
+            text("""
+            INSERT INTO incident_documents
+                (source, version, service, title, available_at, expires_at,
+                 dependencies, markdown, digest, scope)
+            VALUES
+                (:source, :version, :service, :title, :available_at, :expires_at,
+                 :dependencies, :markdown, :digest, :scope)
+            ON CONFLICT (source, version) DO NOTHING
+            RETURNING source
+        """),
+            params,
+        ).scalar()
+        if stored is None:
+            existing = db.execute(
+                text("""
+                SELECT digest, scope FROM incident_documents
+                WHERE source = :source AND version = :version
+            """),
+                meta,
+            ).one()
+            if existing != (doc.digest, scope):
+                raise RevisionConflict(
+                    f"{doc.metadata.source}@{doc.metadata.version} already exists "
+                    "with different content. Import a new version."
+                )
+            return False
 
-    def get(self, source: str, version: str) -> str | None:
+        for section in doc.sections:
+            terms = [
+                *doc.metadata.signals,
+                *tokens(f"{doc.metadata.title} {section.body}"),
+            ]
+            db.execute(
+                text("""
+                INSERT INTO incident_sections
+                    (source, version, kind, start_line, end_line, body, terms, embedding)
+                VALUES
+                    (:source, :version, :kind, :start_line, :end_line, :body,
+                     to_tsvector('simple', :terms), CAST(:embedding AS vector))
+            """),
+                {
+                    "source": doc.metadata.source,
+                    "version": doc.metadata.version,
+                    "kind": section.kind,
+                    "start_line": section.start_line,
+                    "end_line": section.end_line,
+                    "body": section.body,
+                    "terms": " ".join(terms),
+                    "embedding": vector(terms),
+                },
+            )
+        return True
+
+    def get(self, source: str, version: str, scope: str | None = None) -> str | None:
         with self.sessions() as db:
             return db.execute(
                 text("""
                  SELECT markdown FROM incident_documents
                  WHERE source = :source AND version = :version
+                   AND (CAST(:scope AS text) IS NULL OR scope = '' OR scope = :scope)
             """),
-                {"source": source, "version": version},
+                {"source": source, "version": version, "scope": scope},
             ).scalar_one_or_none()
 
     def find(
@@ -165,6 +193,8 @@ class IncidentMemory:
         query: str = "",
         mode: SearchMode = "hybrid",
         top_k: int = 3,
+        scope: str = "",
+        diagnostics: dict | None = None,
     ) -> list[dict]:
         if mode not in {"lexical", "vector", "hybrid"} or not 1 <= top_k <= 10:
             raise ValueError("Unsupported retrieval configuration")
@@ -175,6 +205,7 @@ class IncidentMemory:
             return []
         params = {
             "service": service,
+            "scope": scope,
             "as_of": as_of or datetime.now(UTC),
             "dependencies": dependencies or [],
             "keywords": " | ".join(terms),
@@ -186,12 +217,22 @@ class IncidentMemory:
             "vector": (VECTOR,),
             "hybrid": (LEXICAL, VECTOR),
         }[mode]
-        with self.sessions() as db:
+        tracer = trace.get_tracer(__name__)
+        with self.sessions() as db, tracer.start_as_current_span("knowledge.retrieve") as span:
             db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-            groups = [
-                [dict(row) for row in db.execute(statement, params).mappings()]
-                for statement in statements
-            ]
+            groups = []
+            for statement in statements:
+                try:
+                    with db.begin_nested():
+                        groups.append(
+                            [dict(row) for row in db.execute(statement, params).mappings()]
+                        )
+                except DBAPIError as error:
+                    if statement is not VECTOR or mode != "hybrid" or error.connection_invalidated:
+                        raise
+                    span.set_attribute("preflight.knowledge_degraded", True)
+                    if diagnostics is not None:
+                        diagnostics["mode"] = "lexical_fallback"
             selected = fuse(groups, service, top_k)
             for hit in selected:
                 hit["probe"] = db.execute(
@@ -201,4 +242,5 @@ class IncidentMemory:
                 """),
                     hit,
                 ).scalar_one()
+            span.set_attribute("preflight.knowledge_hits", len(selected))
         return selected

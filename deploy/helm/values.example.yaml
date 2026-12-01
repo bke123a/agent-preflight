@@ -1,0 +1,32 @@
+oidc:
+  issuer: https://login.example.org/realms/releases
+  audience: agent-preflight-api
+  jwksUrl: https://login.example.org/realms/releases/protocol/openid-connect/certs
+  clientId: preflight-workspace
+  grants:
+    on-call:
+      read: ["checkout/*"]
+      operate: ["checkout/*"]
+    release-owners:
+      read: ["checkout/*"]
+      approve: ["checkout/*"]
+      review: ["checkout/*"]
+    platform:
+      read: ["*"]
+      configure: ["*"]
+
+targets:
+  - namespace: checkout
+    name: checkout-api
+    route: checkout
+    stable_service: checkout-stable
+    canary_service: checkout-canary
+    container: checkout
+    repository: bke123a/agent-preflight
+    dependencies: [payment-provider]
+    metrics_job: checkout
+    policy:
+      version: checkout-v1
+      minimum_requests: 30
+      window_minutes: 2
+      auto_promote: false

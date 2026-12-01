@@ -1,0 +1,83 @@
+from dataclasses import dataclass
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from preflight.config import Settings
+from preflight.domain import Policy
+from preflight.live.kube import DependencyUnavailable, Kubernetes
+from preflight.live.rollout import Argo, ServiceTarget
+
+DNS = r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+METRIC = r"^[a-zA-Z_:][a-zA-Z0-9_:]*$"
+DEFAULT_POLICY = Policy(version="kubernetes-checkout-v1", window_minutes=2, minimum_requests=30)
+
+
+class TargetConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    namespace: str = Field(max_length=40, pattern=DNS)
+    name: str = Field(max_length=63, pattern=DNS)
+    route: str = Field(max_length=63, pattern=DNS)
+    canary_service: str = Field(max_length=63, pattern=DNS)
+    stable_service: str = Field(max_length=63, pattern=DNS)
+    container: str = Field(max_length=63, pattern=DNS)
+    repository: str = Field(default="", pattern=r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?$")
+    dependencies: tuple[str, ...] = Field(default=(), max_length=12)
+    metrics_job: str = Field(default="checkout", min_length=1, max_length=100)
+    requests_metric: str = Field(default="checkout_requests_total", pattern=METRIC)
+    latency_bucket_metric: str = Field(default="checkout_duration_seconds_bucket", pattern=METRIC)
+    policy: Policy = Field(default_factory=lambda: Policy(auto_promote=False))
+
+    @model_validator(mode="after")
+    def distinct_services(self):
+        if self.canary_service == self.stable_service:
+            raise ValueError("Canary and stable services must be distinct")
+        return self
+
+
+def configured_targets(settings: Settings) -> dict[tuple[str, str], TargetConfig]:
+    items = (
+        [TargetConfig.model_validate(item) for item in settings.rollout_targets]
+        if settings.rollout_targets
+        else [
+            TargetConfig(
+                namespace=settings.rollout_namespace,
+                name=settings.rollout_name,
+                route=settings.rollout_route,
+                canary_service=settings.rollout_canary_service,
+                stable_service=settings.rollout_stable_service,
+                container=settings.rollout_container,
+                repository=settings.github_repository,
+                dependencies=tuple(settings.rollout_dependencies),
+                policy=DEFAULT_POLICY,
+            )
+        ]
+    )
+    targets = {(item.namespace, item.name): item for item in items}
+    if len(targets) != len(items):
+        raise ValueError("Duplicate rollout target")
+    if len({(item.namespace, item.metrics_job) for item in items}) != len(items):
+        raise ValueError("Rollouts in the same namespace must use distinct Prometheus jobs")
+    return targets
+
+
+@dataclass(frozen=True)
+class Rollouts:
+    clients: dict[tuple[str, str], Argo]
+
+    @classmethod
+    def connect(cls, kube: Kubernetes, targets: dict[tuple[str, str], TargetConfig]):
+        return cls(
+            {
+                key: Argo(kube, ServiceTarget(**item.model_dump(exclude={"policy"})))
+                for key, item in targets.items()
+            }
+        )
+
+    def for_binding(self, target: dict) -> Argo:
+        argo = self.clients.get((target.get("namespace"), target.get("name")))
+        if not argo or any(
+            target.get(key) != getattr(argo.target, key)
+            for key in ("route", "stable_service", "canary_service", "container")
+        ):
+            raise DependencyUnavailable("Stored rollout target no longer matches configuration")
+        return argo

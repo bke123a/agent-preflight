@@ -51,6 +51,7 @@ class ObservationView(DatabaseView):
     changes: list[dict[str, Any]]
     git_comparison: GitComparison | None
     investigation: Investigation | None
+    evidence_version: str | None
     created_at: datetime
 
 
@@ -86,5 +87,6 @@ class ReplayRequest(BaseModel):
 
 class ApprovalRequest(BaseModel):
     observation_id: UUID
+    evidence_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     decision: Literal["approve", "reject"]
     note: str = Field(default="", max_length=500)

@@ -6,6 +6,7 @@ from opentelemetry import trace
 
 from preflight.investigation.a2a import AgentClient
 from preflight.investigation.contracts import Finding, Investigation, InvestigationRequest
+from preflight.investigation.synthesis import Synthesizer
 
 tracer = trace.get_tracer(__name__)
 
@@ -20,8 +21,11 @@ class State(TypedDict, total=False):
 
 
 class InvestigationFlow:
-    def __init__(self, client: AgentClient, checkpointer) -> None:
+    def __init__(
+        self, client: AgentClient, checkpointer, synthesizer: Synthesizer | None = None
+    ) -> None:
         self.client = client
+        self.synthesizer = synthesizer
         graph = StateGraph(State)
         graph.add_node("telemetry", self.telemetry)
         graph.add_node("changes", self.changes)
@@ -81,6 +85,10 @@ class InvestigationFlow:
             if state.get("verification")
             else None,
         )
+        if self.synthesizer:
+            self.synthesizer.enrich(
+                result, [*results, result.verification] if result.verification else results
+            )
         return {"result": result.model_dump(mode="json")}
 
     def run(self, request: InvestigationRequest) -> Investigation:
