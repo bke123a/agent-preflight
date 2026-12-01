@@ -8,9 +8,24 @@ Agent Preflight 是面向值班人员的灰度发布工作台。它把新旧版�
 
 本地 Kubernetes 版新增了异常发布调查。在放量规则发现明显退化后，Worker 创建一项独立调查任务。LangGraph 先并行调度遥测 Agent 和变更 Agent，再把两者发现的信号交给历史案例 Agent。命中历史案例且新版错误率升高时，图调度遥测 Agent 复核同一窗口的新旧版错误率趋势。三个 Agent 独立运行，通过 A2A 1.0 JSON-RPC 返回带任务编号的证据。
 
-工作台展示调查摘要、历史案例引用、已补查的指标和待验证项。PostgreSQL 保存工作流检查点和调查结果。OpenTelemetry trace ID 可关联 Worker 和三个 Agent 输出的日志。预览版的历史检索使用内置演练案例、PostgreSQL 全文检索与 pgvector 上的哈希向量。Agent 使用确定性分析，启动时无需模型密钥。
+工作台展示调查摘要、历史案例引用、已补查的指标和待验证项。PostgreSQL 保存工作流检查点和调查结果。OpenTelemetry trace ID 可关联 Worker 和三个 Agent 输出的日志。历史案例 Agent 按发布时刻检索已入库的事故文档，使用 PostgreSQL 全文检索、pgvector 哈希向量和倒数排名融合。Agent 使用确定性分析，启动时无需模型密钥。
 
 启动方式沿用本页的 kind 部署命令。运行 `python scripts/kind_demo.py publish v2-bad` 后，在异常发布详情查看调查证据。发布策略和人工审批继续控制实际灰度动作。
+
+### 导入和评测事故案例
+
+参考 [事故复盘示例](preflight/investigation/corpus/checkout-client-timeout.md) 编写 Markdown。导入会校验元数据，并按症状、根因、验证方法和处置结果索引。更正时提高文档版本并填写生效时间。同一版本只接受相同内容。调查引用包含案例标识、版本和原文行号。
+
+以下命令在已设置 `PREFLIGHT_KNOWLEDGE_URL` 的环境中运行。`search` 和 `evaluate` 可以指定历史时点，评测报告包括召回率、平均倒数排名、耗时和逐案例引用。
+
+```bash
+python -m preflight.investigation.knowledge_cli import report.md
+python -m preflight.investigation.knowledge_cli show checkout-client-timeout 1
+python -m preflight.investigation.knowledge_cli search checkout-api canary_errors payment_timeout
+python -m preflight.investigation.knowledge_cli evaluate examples/knowledge/retrieval-cases.yaml --top-k 2
+```
+
+kind 中的历史 Agent 自带数据库连接配置。把文件复制到其 Pod 的 `/tmp` 后，可用 `kubectl --context kind-agent-preflight -n preflight exec deployment/agent-history -- python -m preflight.investigation.knowledge_cli import /tmp/report.md` 导入。
 
 ## v0.2 · Kubernetes 真实灰度
 
@@ -47,7 +62,7 @@ python scripts/kind_demo.py smoke
 | 商品目录服务正常 | 在 10% 和 50% 两个阶段分别评估，策略通过后推进到 100%。 |
 | 库存同步请求过少 | 保持当前流量。重新采样会生成一份新的证据快照。 |
 
-回放模式使用固定的指标和变更记录、真实 PostgreSQL 以及独立的沙箱执行事务。回放和本地集群均使用固定的演示审批身份。真实历史事故入库、模型推理、完整评测和数据库主备切换属于后续里程碑，详见 [PRD](PRD.md)。
+回放模式使用固定的指标和变更记录、真实 PostgreSQL 以及独立的沙箱执行事务。回放和本地集群均使用固定的演示审批身份。模型推理、扩展事故评测集和数据库主备切换属于后续里程碑，详见 [PRD](PRD.md)。
 
 ## 快速启动
 

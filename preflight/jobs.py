@@ -278,6 +278,7 @@ class Worker:
                 service=release.service,
                 stable_revision=release.stable_revision,
                 canary_revision=release.canary_revision,
+                dependencies=(release.target or {}).get("dependencies", []),
                 telemetry=observation.telemetry,
                 changes=observation.changes,
                 git_comparison=observation.git_comparison,

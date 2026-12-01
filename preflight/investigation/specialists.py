@@ -1,4 +1,5 @@
 from preflight.investigation.contracts import AgentRole, Citation, Finding, InvestigationRequest
+from preflight.investigation.documents import available_time
 from preflight.investigation.memory import IncidentMemory
 
 
@@ -104,15 +105,24 @@ def changes(request: InvestigationRequest) -> Finding:
 
 
 def history(request: InvestigationRequest, memory: IncidentMemory) -> Finding:
-    rows = memory.find(request.service, request.signals)
+    end = request.telemetry.get("window_end")
+    rows = memory.find(
+        request.service,
+        request.signals,
+        as_of=available_time(end) if end else None,
+        dependencies=request.dependencies,
+    )
     return Finding(
         role="history",
         state="done",
-        summary=f"找到 {len(rows)} 条相关历史演练案例。",
+        summary=f"找到 {len(rows)} 条相关历史案例。",
         citations=[
             Citation(
                 title=row["title"],
-                reference=f"incident:{row['source']}",
+                reference=(
+                    f"incident:{row['source']}@{row['version']}"
+                    f"#L{row['start_line']}-L{row['end_line']}"
+                ),
                 excerpt=row["body"],
                 version=row["version"],
             )

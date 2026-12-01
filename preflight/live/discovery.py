@@ -28,6 +28,7 @@ def configured_target(settings) -> ServiceTarget:
         stable_service=settings.rollout_stable_service,
         container=settings.rollout_container,
         repository=repo,
+        dependencies=tuple(settings.rollout_dependencies),
     )
 
 

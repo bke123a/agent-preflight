@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     rollout_canary_service: str = "checkout-canary"
     rollout_container: str = "checkout"
     github_repository: str = ""
+    rollout_dependencies: list[str] = Field(default_factory=list, max_length=12)
     github_token: SecretStr = SecretStr("")
     github_timeout_seconds: float = Field(default=3, gt=0, le=5)
     investigations_enabled: bool = False
