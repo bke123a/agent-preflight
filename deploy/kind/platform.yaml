@@ -1,0 +1,130 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: preflight
+  namespace: preflight
+data:
+  PREFLIGHT_KUBERNETES_ENABLED: "true"
+  PREFLIGHT_REPLAY_ENABLED: "false"
+  PREFLIGHT_JOB_LEASE_SECONDS: "30"
+  PREFLIGHT_GITHUB_REPOSITORY: "bke123a/agent-preflight"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: preflight-database
+  namespace: preflight
+stringData:
+  POSTGRES_USER: preflight
+  POSTGRES_PASSWORD: preflight
+  POSTGRES_DB: preflight
+  PREFLIGHT_DATABASE_URL: postgresql+psycopg://preflight:preflight@postgres:5432/preflight
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: preflight-api
+  namespace: preflight
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: preflight-worker
+  namespace: preflight
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preflight-read
+  namespace: checkout
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["rollouts"]
+    resourceNames: ["checkout-api"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get"]
+  - apiGroups: ["networking.istio.io"]
+    resources: ["virtualservices"]
+    resourceNames: ["checkout"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preflight-read
+  namespace: checkout
+subjects:
+  - {kind: ServiceAccount, name: preflight-api, namespace: preflight}
+  - {kind: ServiceAccount, name: preflight-worker, namespace: preflight}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: preflight-read}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preflight-execute
+  namespace: checkout
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["rollouts/status"]
+    resourceNames: ["checkout-api"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preflight-execute
+  namespace: checkout
+subjects:
+  - {kind: ServiceAccount, name: preflight-worker, namespace: preflight}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: preflight-execute}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: preflight
+spec:
+  selector: {app: postgres}
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: preflight
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom:
+            - secretRef: {name: preflight-database}
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "preflight", "-d", "preflight"]
+            periodSeconds: 3
+          volumeMounts:
+            - {name: database, mountPath: /var/lib/postgresql/data}
+          resources:
+            requests: {cpu: 50m, memory: 80Mi}
+  volumeClaimTemplates:
+    - metadata:
+        name: database
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

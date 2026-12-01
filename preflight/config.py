@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -8,3 +10,18 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://preflight:preflight@127.0.0.1:5432/preflight"
     job_lease_seconds: int = Field(default=15, ge=1, le=300)
     worker_poll_seconds: float = Field(default=0.75, ge=0.05, le=10)
+    kubernetes_enabled: bool = False
+    replay_enabled: bool = True
+    kubernetes_url: str = "https://kubernetes.default.svc"
+    kubernetes_credentials: Path = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+    prometheus_url: str = "http://prometheus.monitoring.svc:9090"
+    cluster_timeout_seconds: float = Field(default=2, gt=0, le=10)
+    discovery_interval_seconds: float = Field(default=3, ge=1)
+    sample_seconds: int = Field(default=35, ge=10, le=120)
+    rollout_namespace: str = "checkout"
+    rollout_name: str = "checkout-api"
+    rollout_route: str = "checkout"
+    rollout_stable_service: str = "checkout-stable"
+    rollout_canary_service: str = "checkout-canary"
+    rollout_container: str = "checkout"
+    github_repository: str = ""

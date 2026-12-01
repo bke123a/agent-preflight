@@ -8,6 +8,7 @@ export const statuses: Record<ReleaseStatus, { label: string; tone: string }> = 
   promoted: { label: "已全量", tone: "green" },
   aborted: { label: "已中止", tone: "rose" },
   needs_review: { label: "待核实", tone: "amber" },
+  superseded: { label: "已失效", tone: "slate" },
 };
 
 const localTime = new Intl.DateTimeFormat("zh-CN", {

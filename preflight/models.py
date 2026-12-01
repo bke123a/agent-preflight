@@ -16,6 +16,9 @@ class Release(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     scenario: Mapped[str] = mapped_column(String(40))
+    source: Mapped[str] = mapped_column(String(16), server_default="replay")
+    external_key: Mapped[str | None] = mapped_column(String(64), unique=True)
+    target: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     service: Mapped[str] = mapped_column(String(80))
     environment: Mapped[str] = mapped_column(String(40))
     stable_revision: Mapped[str] = mapped_column(String(32))

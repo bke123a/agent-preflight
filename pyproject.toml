@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-preflight"
-version = "0.1.0"
+version = "0.2.0"
 description = "A canary release decision workspace"
 requires-python = ">=3.12"
 dependencies = [
@@ -14,10 +14,11 @@ dependencies = [
     "psycopg[binary]==3.2.9",
     "alembic==1.16.5",
     "pydantic-settings==2.10.1",
+    "httpx==0.28.1",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest==8.4.1", "httpx==0.28.1", "ruff==0.12.11"]
+dev = ["pytest==8.4.1", "ruff==0.12.11"]
 
 [tool.setuptools.packages.find]
 include = ["preflight*"]

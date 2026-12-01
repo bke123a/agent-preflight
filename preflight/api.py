@@ -11,14 +11,16 @@ from sqlalchemy.orm import Session, sessionmaker
 from preflight.config import Settings
 from preflight.database import connect
 from preflight.domain import ReleaseStatus
-from preflight.models import Action, Event, Release
+from preflight.live.discovery import configured_target
+from preflight.live.kube import DependencyUnavailable, Kubernetes, TargetMissing
+from preflight.live.rollout import Argo
+from preflight.models import Action, Event, Observation, Release
 from preflight.releases import (
     Conflict,
     Missing,
     bootstrap,
     create_release,
     decide_action,
-    latest_observation,
     reassess,
 )
 from preflight.scenarios import SCENARIOS
@@ -36,15 +38,50 @@ from preflight.schemas import (
 
 
 def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
-    database = sessions if sessions is not None else connect(Settings().database_url)
+    settings = Settings()
+    database = sessions if sessions is not None else connect(settings.database_url)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        with database.begin() as db:
-            bootstrap(db)
-        yield
+        if settings.replay_enabled:
+            with database.begin() as db:
+                bootstrap(db)
+        kube = None
+        if settings.kubernetes_enabled:
+            kube = Kubernetes(
+                settings.kubernetes_url,
+                settings.kubernetes_credentials,
+                settings.cluster_timeout_seconds,
+            )
+            _app.state.argo = Argo(kube, configured_target(settings))
+        try:
+            yield
+        finally:
+            if kube:
+                kube.close()
 
-    app = FastAPI(title="Agent Preflight", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Agent Preflight", version="0.2.0", lifespan=lifespan)
+
+    def check_target(release: Release, action: Action) -> None:
+        argo = getattr(app.state, "argo", None)
+        if argo is None:
+            raise DependencyUnavailable("集群连接未配置。")
+        try:
+            stage = argo.read()
+        except TargetMissing as error:
+            raise Conflict("集群中的发布对象已变化。") from error
+        if (
+            stage is None
+            or stage.key != release.external_key
+            or not stage.can_assess
+            or (stage.step, stage.weight, stage.paused_at)
+            != (
+                action.expected_generation,
+                action.expected_weight,
+                release.target["paused_at"],
+            )
+        ):
+            raise Conflict("集群的发布版本或阶段已变化，请刷新审批。")
 
     def transaction() -> Iterator[Session]:
         with database() as db:
@@ -62,13 +99,22 @@ def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
     async def unavailable(_request: Request, _error: OperationalError) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": "数据库暂时不可用，请重试。"})
 
+    @app.exception_handler(DependencyUnavailable)
+    async def dependency_error(_request: Request, _error: DependencyUnavailable) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": "集群暂时无法核实，请稍后重试。"})
+
     @app.get("/api/health")
     def ready(db: Session = Depends(transaction)) -> dict[str, str]:
         db.execute(text("SELECT 1"))
-        return {"status": "ready", "mode": "replay"}
+        return {
+            "status": "ready",
+            "mode": "kubernetes" if settings.kubernetes_enabled else "replay",
+        }
 
     @app.get("/api/v1/scenarios")
     def scenarios() -> list[ScenarioView]:
+        if not settings.replay_enabled:
+            return []
         return [
             ScenarioView(
                 key=item.key, service=item.service, title=item.title, description=item.description
@@ -89,6 +135,8 @@ def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
 
     @app.post("/api/v1/releases", status_code=201)
     def replay(payload: ReplayRequest, db: Session = Depends(transaction)) -> ReleaseItem:
+        if not settings.replay_enabled:
+            raise Missing("此环境使用 Kubernetes 发布。")
         scenario = SCENARIOS.get(payload.scenario)
         if scenario is None:
             raise Missing("找不到该发布案例。")
@@ -101,7 +149,15 @@ def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
         release = db.get(Release, release_id)
         if release is None:
             raise Missing("找不到这条发布记录。")
-        observation = latest_observation(db, release_id)
+        observations = [
+            ObservationView.model_validate(item)
+            for item in db.scalars(
+                select(Observation)
+                .where(Observation.release_id == release_id)
+                .order_by(Observation.created_at.desc(), Observation.id.desc())
+                .limit(30)
+            )
+        ]
         action = db.scalar(
             select(Action)
             .where(Action.release_id == release_id)
@@ -114,7 +170,8 @@ def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
         return ReleaseDetail(
             **ReleaseItem.model_validate(release).model_dump(),
             policy=release.policy,
-            observation=ObservationView.model_validate(observation) if observation else None,
+            observation=observations[0] if observations else None,
+            observations=observations,
             action=ActionView.model_validate(action) if action else None,
             events=[EventView.model_validate(event) for event in events],
         )
@@ -135,6 +192,7 @@ def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
                 payload.decision,
                 "release-owner",
                 payload.note.strip(),
+                check_target,
             )
             return ActionView.model_validate(action)
 

@@ -1,9 +1,10 @@
 export type ReleaseStatus =
-  | "analyzing" | "approval" | "executing" | "paused" | "promoted" | "aborted" | "needs_review";
+  | "analyzing" | "approval" | "executing" | "paused" | "promoted" | "aborted" | "needs_review" | "superseded";
 
 export interface Release {
   id: string;
   scenario: string;
+  source: "replay" | "kubernetes";
   service: string;
   environment: string;
   stable_revision: string;
@@ -38,7 +39,8 @@ export interface Telemetry {
   window_minutes: number;
   stable: Cohort;
   canary: Cohort;
-  points: { minutes_ago: number; stable: number; canary: number }[];
+  points: { minutes_ago: number; stable: number | null; canary: number | null }[];
+  collection_issue?: string | null;
 }
 
 export interface Observation {
@@ -48,7 +50,7 @@ export interface Observation {
   reason: string;
   checks: string[];
   telemetry: Telemetry;
-  changes: { pull_request: string; title: string; path: string; revision: string; source: string }[];
+  changes: { pull_request: string; title: string; path: string; revision: string; source: string; url?: string | null }[];
   created_at: string;
 }
 
@@ -75,6 +77,7 @@ export interface Policy {
 export interface ReleaseDetail extends Release {
   policy: Policy;
   observation: Observation | null;
+  observations?: Observation[];
   action: Action | null;
   events: AuditEvent[];
 }
@@ -100,6 +103,10 @@ async function request<T>(path: string, body?: object): Promise<T> {
 }
 
 export const api = {
+  health: () => fetch("/api/health").then((response) => {
+    if (!response.ok) throw new Error("工作台暂时无法连接。");
+    return response.json() as Promise<{ mode: "kubernetes" | "replay" }>;
+  }),
   releases: (status?: ReleaseStatus) => request<Release[]>("/releases" + (status ? "?status=" + status : "")),
   release: (id: string) => request<ReleaseDetail>("/releases/" + id),
   audit: () => request<AuditEntry[]>("/audit"),

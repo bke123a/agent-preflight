@@ -19,7 +19,10 @@ export function ErrorChart({ telemetry }: { telemetry: Telemetry }) {
     chart.setOption({
       animation: false,
       grid: { left: 42, right: 16, top: 13, bottom: 27 },
-      tooltip: { trigger: "axis", valueFormatter: (value: number) => value.toFixed(2) + "%" },
+      tooltip: {
+        trigger: "axis",
+        valueFormatter: (value: unknown) => typeof value === "number" ? value.toFixed(2) + "%" : "—",
+      },
       textStyle: { fontFamily: "Inter Variable, sans-serif", fontSize: 11 },
       xAxis: {
         type: "category", boundaryGap: false,
