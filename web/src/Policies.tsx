@@ -37,6 +37,27 @@ function PolicyEditor({ target, policy, editable }: { target: Target; policy: Po
   </form>;
 }
 
+function TargetChecks({ target }: { target: Target }) {
+  const checks = useQuery({
+    queryKey: ["target-checks", target.namespace, target.service],
+    queryFn: () => api.targetChecks(target),
+    enabled: false,
+    retry: false,
+  });
+  const labels = { passed: "通过", pending: "待检查", failed: "需处理" };
+  return <section>
+    <button className="button outline" disabled={checks.isFetching} onClick={() => void checks.refetch()}>
+      {checks.isFetching ? "检查中…" : "检查接入"}
+    </button>
+    <div aria-live="polite">
+      {checks.isError && <p role="alert">{checks.error.message}</p>}
+      {checks.data && <ul className="checks">{checks.data.map((item) =>
+        <li key={item.name}><strong>{item.name} · {labels[item.status]}</strong> {item.detail}</li>
+      )}</ul>}
+    </div>
+  </section>;
+}
+
 export function Policies({ identity }: { identity?: Identity }) {
   const targets = useQuery({ queryKey: ["targets"], queryFn: api.targets });
   const [selection, setSelection] = useState("");
@@ -59,6 +80,7 @@ export function Policies({ identity }: { identity?: Identity }) {
       </label>
       <h2>当前策略 {selected.policy.version}</h2>
       {selected.observe_only && <p className="muted">该目标处于只读观察模式。</p>}
+      <TargetChecks target={selected} />
       <PolicyEditor key={key(selected) + "/" + selected.policy.version} target={selected} policy={selected.policy}
         editable={can(identity, "configure", selected.namespace, selected.service)} />
       {history.isError && <p role="alert">{history.error.message}</p>}

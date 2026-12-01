@@ -136,3 +136,32 @@ def test_argo_rejects_write_when_target_or_release_is_read_only(configured_read_
     with pytest.raises(RolloutChanged, match="只读"):
         argo.apply(command)
     assert not kube.patches
+
+
+def test_scrape_coverage_requires_each_serving_pod_to_be_fresh(monkeypatch):
+    target = {
+        "stable": {"hash": "old"},
+        "canary": {"hash": "new"},
+        "scrape_max_age_seconds": 30,
+    }
+    pods = {"stable": {"old-1", "old-2"}, "canary": {"new-1"}}
+    series = [
+        {"metric": {"rollout_hash": revision, "pod": pod}, "value": [1, str(fresh)]}
+        for revision, pod, fresh in [("old", "old-1", 1), ("new", "new-1", 1), ("old", "stale", 1)]
+    ]
+    prometheus = Prometheus("http://localhost:9090", 1)
+    try:
+
+        def query(endpoint, *, query, time):
+            assert endpoint == "query" and time == 300
+            assert "timestamp(up" in query and "<= bool 30" in query
+            return series
+
+        monkeypatch.setattr(prometheus, "request", query)
+        assert "1/2" in prometheus.scrape_issue(target, pods, labels='job="shop"', end=300)
+        series.append({"metric": {"rollout_hash": "old", "pod": "old-2"}, "value": [1, "0"]})
+        assert "1/2" in prometheus.scrape_issue(target, pods, labels='job="shop"', end=300)
+        series[-1]["value"][1] = "1"
+        assert prometheus.scrape_issue(target, pods, labels='job="shop"', end=300) is None
+    finally:
+        prometheus.close()

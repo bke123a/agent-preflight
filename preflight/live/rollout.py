@@ -3,7 +3,13 @@ from datetime import datetime
 from hashlib import sha256
 
 from preflight.domain import ActionKind
-from preflight.live.kube import Kubernetes, PatchConflict, Resource, TargetMissing
+from preflight.live.kube import (
+    DependencyUnavailable,
+    Kubernetes,
+    PatchConflict,
+    Resource,
+    TargetMissing,
+)
 from preflight.replay import Applied, Command, RolloutChanged
 
 
@@ -22,6 +28,7 @@ class ServiceTarget:
     latency_bucket_metric: str = "checkout_duration_seconds_bucket"
     model_diff_enabled: bool = False
     observe_only: bool = False
+    scrape_max_age_seconds: int | None = None
     error_breakdown_metric: str | None = None
 
     @property
@@ -100,6 +107,33 @@ class Argo:
     def __init__(self, kube: Kubernetes, target: ServiceTarget) -> None:
         self.kube = kube
         self.target = target
+
+    def serving_pods(self) -> dict[str, set[str]]:
+        result = {}
+        for cohort, service in (
+            ("stable", self.target.stable_service),
+            ("canary", self.target.canary_service),
+        ):
+            namespace = self.target.namespace
+            slices = self.kube.request(
+                "GET",
+                f"/apis/discovery.k8s.io/v1/namespaces/{namespace}/endpointslices",
+                params={"labelSelector": f"kubernetes.io/service-name={service}"},
+            )
+            pods = set()
+            for item in slices["items"]:
+                for endpoint in item["endpoints"]:
+                    conditions = endpoint.get("conditions", {})
+                    if conditions.get("ready") is False or conditions.get("terminating"):
+                        continue
+                    ref = endpoint.get("targetRef") or {}
+                    if ref.get("kind") != "Pod" or not ref.get("name"):
+                        raise DependencyUnavailable("Serving endpoint has no Pod reference")
+                    pods.add(ref["name"])
+            result[cohort] = pods
+        if result["stable"] & result["canary"]:
+            raise DependencyUnavailable("Serving endpoints overlap across rollout cohorts")
+        return result
 
     def revision(self, uid: str, template_hash: str) -> Revision:
         resource = Resource(

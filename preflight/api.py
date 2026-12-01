@@ -15,8 +15,10 @@ from preflight.database import connect
 from preflight.domain import Policy, ReleaseStatus
 from preflight.investigation.memory import IncidentMemory
 from preflight.investigation.reviews import IncidentDraft, IncidentReviews
+from preflight.live.discovery import binding
 from preflight.live.kube import DependencyUnavailable, Kubernetes, TargetMissing
 from preflight.live.targets import Rollouts, configured_targets
+from preflight.live.telemetry import Prometheus
 from preflight.metrics import queue_metrics
 from preflight.models import Action, Event, Observation, Release
 from preflight.policies import active_policy, history, publish_policy
@@ -39,6 +41,7 @@ from preflight.schemas import (
     ReleaseItem,
     ReplayRequest,
     ScenarioView,
+    TargetCheck,
 )
 
 
@@ -68,6 +71,7 @@ def create_app(
             with database.begin() as db:
                 bootstrap(db)
         kube = None
+        prometheus = None
         if settings.kubernetes_enabled:
             kube = Kubernetes(
                 settings.kubernetes_url,
@@ -75,11 +79,15 @@ def create_app(
                 settings.cluster_timeout_seconds,
             )
             _app.state.rollouts = Rollouts.connect(kube, targets)
+            prometheus = Prometheus(settings.prometheus_url, settings.cluster_timeout_seconds)
+            _app.state.prometheus = prometheus
         try:
             yield
         finally:
             if kube:
                 kube.close()
+            if prometheus:
+                prometheus.close()
 
     app = FastAPI(title="Agent Preflight", version="1.0.0", lifespan=lifespan)
 
@@ -185,6 +193,77 @@ def create_app(
         if target is None:
             raise Missing("找不到此灰度服务。")
         return target.policy
+
+    @app.get("/api/v1/targets/{namespace}/{service}/checks")
+    def target_checks(
+        namespace: str,
+        service: str,
+        user: Principal = Depends(principal),
+        db: Session = Depends(transaction),
+    ) -> list[TargetCheck]:
+        default = target_policy(namespace, service, user, "read")
+        target = targets[(namespace, service)]
+        argo = app.state.rollouts.clients[(namespace, service)]
+        policy = active_policy(db, namespace, service, default)
+        db.rollback()
+        try:
+            stage = argo.read()
+            if stage is None:
+                return [
+                    TargetCheck(name="发布对象", status="pending", detail="等待 Argo 同步修订。")
+                ]
+        except (TargetMissing, DependencyUnavailable, ValueError, KeyError, StopIteration):
+            return [
+                TargetCheck(
+                    name="发布对象",
+                    status="failed",
+                    detail="检查 Rollout、ReplicaSet、Istio 路由与读取权限。",
+                )
+            ]
+        checks = [TargetCheck(name="发布对象", status="passed", detail="已读取修订和 Istio 路由。")]
+        if not stage.can_assess:
+            checks.append(
+                TargetCheck(
+                    name="Prometheus",
+                    status="pending",
+                    detail="在灰度暂停阶段运行检查，可验证两版指标。",
+                )
+            )
+            return checks
+        try:
+            pods = argo.serving_pods() if target.scrape_max_age_seconds is not None else None
+            assessment = app.state.prometheus.observe(
+                binding(argo.target, stage), policy, serving_pods=pods
+            )
+        except (DependencyUnavailable, ValueError, KeyError):
+            checks.append(
+                TargetCheck(
+                    name="Prometheus",
+                    status="failed",
+                    detail="检查监控配置和 EndpointSlice 读取权限。",
+                )
+            )
+        else:
+            issue = assessment.unavailable
+            too_early = not assessment.telemetry.get("window_start")
+            sample_counts = (
+                f"稳定版 {assessment.stable.requests} 个请求，"
+                f"灰度版 {assessment.canary.requests} 个请求。"
+            )
+            sample_short = min(assessment.stable.requests, assessment.canary.requests) < (
+                policy.minimum_requests
+            )
+            if issue:
+                status = "pending" if too_early else "failed"
+                detail = issue
+            elif sample_short:
+                status = "pending"
+                detail = f"{sample_counts} 两版分别需要至少 {policy.minimum_requests} 个请求。"
+            else:
+                status = "passed"
+                detail = sample_counts
+            checks.append(TargetCheck(name="Prometheus", status=status, detail=detail))
+        return checks
 
     @app.get("/api/v1/targets/{namespace}/{service}/policies")
     def policy_history(

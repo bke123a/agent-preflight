@@ -82,6 +82,12 @@ class ScenarioView(BaseModel):
     description: str
 
 
+class TargetCheck(BaseModel):
+    name: str
+    status: Literal["passed", "pending", "failed"]
+    detail: str
+
+
 class ReplayRequest(BaseModel):
     scenario: str = Field(min_length=1, max_length=40)
 

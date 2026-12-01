@@ -168,7 +168,12 @@ class Worker:
         if target:
             if self.prometheus is None:
                 raise DependencyUnavailable("Prometheus integration is disabled")
-            assessment = self.prometheus.observe(target, policy)
+            serving_pods = None
+            if target.get("scrape_max_age_seconds") is not None:
+                if self.rollouts is None:
+                    raise DependencyUnavailable("Argo integration is disabled")
+                serving_pods = self.rollouts.for_binding(target).serving_pods()
+            assessment = self.prometheus.observe(target, policy, serving_pods=serving_pods)
             if self.github:
                 return replace(assessment, git_comparison=self.github.compare(target))
             return assessment
