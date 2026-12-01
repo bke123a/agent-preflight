@@ -51,7 +51,41 @@ export interface Observation {
   checks: string[];
   telemetry: Telemetry;
   changes: { pull_request: string; title: string; path: string; revision: string; source: string; url?: string | null }[];
+  git_comparison?: GitComparison | null;
+  investigation?: Investigation | null;
   created_at: string;
+}
+
+export interface Investigation {
+  trace_id: string;
+  assessment: string;
+  follow_up: string[];
+  findings: InvestigationFinding[];
+  verification?: InvestigationFinding | null;
+}
+
+export interface InvestigationFinding {
+  role: "telemetry" | "changes" | "history";
+  state: "done" | "unavailable";
+  summary: string;
+  task_id: string | null;
+  elapsed_ms: number | null;
+  citations: { title: string; reference: string; excerpt: string; version: string | null }[];
+}
+
+export interface GitComparison {
+  state: "ready" | "partial" | "unavailable" | "missing" | "identical";
+  repository: string;
+  base: string;
+  head: string;
+  total_commits: number;
+  commits: { sha: string; title: string }[];
+  pulls: { number: number; title: string }[];
+  files: {
+    filename: string; status: string; previous_filename: string | null;
+    additions: number; deletions: number;
+  }[];
+  notes: string[];
 }
 
 export interface Action {

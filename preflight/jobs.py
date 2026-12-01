@@ -1,5 +1,5 @@
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -17,6 +17,9 @@ from preflight.domain import (
     ReleaseStatus,
     evaluate,
 )
+from preflight.investigation.contracts import InvestigationRequest
+from preflight.investigation.graph import InvestigationFlow
+from preflight.live.github import GitHub
 from preflight.live.kube import DependencyUnavailable
 from preflight.live.rollout import Argo
 from preflight.live.telemetry import Assessment, Prometheus
@@ -86,6 +89,8 @@ class Worker:
         argo: Argo | None = None,
         prometheus: Prometheus | None = None,
         sample_seconds: int = 35,
+        github: GitHub | None = None,
+        investigation: InvestigationFlow | None = None,
     ) -> None:
         self.sessions = sessions
         self.publisher = ReplayPublisher(sessions)
@@ -93,6 +98,8 @@ class Worker:
         self.argo = argo
         self.prometheus = prometheus
         self.sample_seconds = sample_seconds
+        self.github = github
+        self.investigation = investigation
 
     def claim(self) -> Claim | None:
         with self.sessions.begin() as db:
@@ -109,6 +116,8 @@ class Worker:
         try:
             if claim.kind == JobKind.ASSESS:
                 self.assess(claim)
+            elif claim.kind == JobKind.INVESTIGATE:
+                self.investigate(claim)
             else:
                 prepared = self.prepare_execution(claim)
                 if prepared is None:
@@ -144,7 +153,10 @@ class Worker:
         if target:
             if self.prometheus is None:
                 raise DependencyUnavailable("Prometheus integration is disabled")
-            return self.prometheus.observe(target, policy)
+            assessment = self.prometheus.observe(target, policy)
+            if self.github:
+                return replace(assessment, git_comparison=self.github.compare(target))
+            return assessment
         scenario = SCENARIOS[scenario_key]
         return Assessment(
             scenario.stable,
@@ -197,6 +209,11 @@ class Worker:
                 checks=decision.checks,
                 telemetry=assessment.telemetry,
                 changes=assessment.changes,
+                git_comparison=(
+                    assessment.git_comparison.model_dump(mode="json")
+                    if assessment.git_comparison
+                    else None
+                ),
             )
             db.add(observation)
             db.flush()
@@ -228,11 +245,60 @@ class Worker:
                 if requires_approval:
                     set_status(db, release, ReleaseStatus.APPROVAL)
                     record(db, release, "approval_requested", "已暂停继续放量，等待负责人审批。")
+                    if release.target and self.investigation:
+                        db.add(
+                            Job(
+                                release_id=release.id,
+                                observation_id=observation.id,
+                                kind=JobKind.INVESTIGATE,
+                                status=JobStatus.QUEUED,
+                                generation=release.generation,
+                                weight=release.weight,
+                            )
+                        )
                 else:
                     set_status(db, release, ReleaseStatus.EXECUTING)
                     enqueue(db, release, JobKind.EXECUTE, action)
                     record(db, release, "policy_approved", "发布策略批准推进一个灰度阶段。")
             finish_job(job)
+
+    def investigate(self, claim: Claim) -> None:
+        if self.investigation is None:
+            self.fail(claim, "调查服务尚未配置。", retryable=False)
+            return
+        with self.sessions.begin() as db:
+            job = owned_job(db, claim)
+            if job is None:
+                return
+            release = lock_release(db, job.release_id)
+            observation = db.get_one(Observation, job.observation_id)
+            request = InvestigationRequest(
+                release_id=release.id,
+                observation_id=observation.id,
+                service=release.service,
+                stable_revision=release.stable_revision,
+                canary_revision=release.canary_revision,
+                telemetry=observation.telemetry,
+                changes=observation.changes,
+                git_comparison=observation.git_comparison,
+            )
+        result = self.investigation.run(request)
+        with self.sessions.begin() as db:
+            job = owned_job(db, claim)
+            if job is None:
+                return
+            release = lock_release(db, job.release_id)
+            observation = db.get_one(Observation, job.observation_id)
+            observation.investigation = result.model_dump(mode="json")
+            finish_job(job)
+            record(
+                db,
+                release,
+                "investigation_finished",
+                "已保存多 Agent 调查证据。",
+                observation_id=str(observation.id),
+                trace_id=result.trace_id,
+            )
 
     def prepare_execution(self, claim: Claim) -> tuple[Command, bool] | None:
         with self.sessions.begin() as db:
@@ -338,6 +404,9 @@ class Worker:
                 record(db, release, "job_retry", reason, attempt=job.attempts)
                 return
             finish_job(job, JobStatus.FAILED)
+            if job.kind == JobKind.INVESTIGATE:
+                record(db, release, "investigation_failed", reason, attempt=job.attempts)
+                return
             set_status(db, release, ReleaseStatus.NEEDS_REVIEW)
             if job.action_id:
                 db.get_one(Action, job.action_id).status = ActionStatus.NEEDS_REVIEW

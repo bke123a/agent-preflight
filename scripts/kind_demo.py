@@ -28,6 +28,7 @@ BASE_IMAGES = (
     "python:3.12-slim",
     "node:24-alpine",
     "nginx:1.28-alpine",
+    "pgvector/pgvector:0.8.1-pg17",
 )
 VERSIONS = {"v1": 150, "v2-healthy": 150, "v2-bad": 35}
 opener = build_opener(ProxyHandler({}))
@@ -107,8 +108,8 @@ def build_images():
             checkout_image(version),
             str(ROOT / "examples" / "checkout"),
         )
-    run("docker", "build", "--platform", "linux/amd64", "-t", "preflight-platform:0.2.0", ".")
-    run("docker", "build", "--platform", "linux/amd64", "-t", "preflight-workspace:0.2.0", "web")
+    run("docker", "build", "--platform", "linux/amd64", "-t", "preflight-platform:0.3.0", ".")
+    run("docker", "build", "--platform", "linux/amd64", "-t", "preflight-workspace:0.3.0", "web")
 
 
 def install(reuse_images):
@@ -135,9 +136,10 @@ def install(reuse_images):
 
     for image in (
         *BASE_IMAGES[1:6],
+        "pgvector/pgvector:0.8.1-pg17",
         *(checkout_image(version) for version in VERSIONS),
-        "preflight-platform:0.2.0",
-        "preflight-workspace:0.2.0",
+        "preflight-platform:0.3.0",
+        "preflight-workspace:0.3.0",
     ):
         load_image(image)
 
@@ -204,6 +206,12 @@ def install(reuse_images):
         )
     apply("monitoring.yaml")
     apply("platform.yaml")
+    apply("investigation.yaml")
+    kubectl("-n", "preflight", "rollout", "status", "statefulset/knowledge", "--timeout=120s")
+    for agent in ("telemetry", "changes", "history"):
+        kubectl(
+            "-n", "preflight", "rollout", "status", f"deployment/agent-{agent}", "--timeout=120s"
+        )
     kubectl("-n", "preflight", "rollout", "status", "statefulset/postgres", "--timeout=120s")
     apply("migrate.yaml")
     kubectl(
@@ -211,7 +219,7 @@ def install(reuse_images):
         "preflight",
         "wait",
         "--for=condition=complete",
-        "job/preflight-migrate-v02",
+        "job/preflight-migrate-v03",
         "--timeout=120s",
     )
     apply("application.yaml")

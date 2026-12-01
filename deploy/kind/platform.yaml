@@ -6,6 +6,8 @@ metadata:
 data:
   PREFLIGHT_KUBERNETES_ENABLED: "true"
   PREFLIGHT_REPLAY_ENABLED: "false"
+  PREFLIGHT_INVESTIGATIONS_ENABLED: "true"
+  PREFLIGHT_TRACE_CONSOLE: "true"
   PREFLIGHT_JOB_LEASE_SECONDS: "30"
   PREFLIGHT_GITHUB_REPOSITORY: "bke123a/agent-preflight"
 ---
@@ -19,6 +21,7 @@ stringData:
   POSTGRES_PASSWORD: preflight
   POSTGRES_DB: preflight
   PREFLIGHT_DATABASE_URL: postgresql+psycopg://preflight:preflight@postgres:5432/preflight
+  PREFLIGHT_KNOWLEDGE_URL: postgresql+psycopg://preflight:preflight@knowledge:5432/preflight
 ---
 apiVersion: v1
 kind: ServiceAccount

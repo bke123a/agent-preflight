@@ -60,7 +60,7 @@ def create_app(sessions: sessionmaker[Session] | None = None) -> FastAPI:
             if kube:
                 kube.close()
 
-    app = FastAPI(title="Agent Preflight", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Agent Preflight", version="0.3.0", lifespan=lifespan)
 
     def check_target(release: Release, action: Action) -> None:
         argo = getattr(app.state, "argo", None)

@@ -255,6 +255,23 @@ code { font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace; font
 .change p { margin: 6px 0 4px; font-size: 11px; }
 .change small { overflow-wrap: anywhere; font-size: 10px; color: var(--muted); }
 .change small svg { flex-shrink: 0; }
+.source-changes a { color: var(--primary); text-underline-offset: 2px; }
+.source-changes .source-range { display: inline-flex; align-items: center; gap: 5px; margin-top: 7px; font-size: 11px; }
+.source-changes details { margin-top: 8px; color: #535065; font-size: 11px; }
+.source-changes summary { cursor: pointer; font-weight: 650; }
+.source-changes ul { margin: 5px 0 0; padding-left: 15px; }
+.source-changes li { margin: 5px 0; overflow-wrap: anywhere; }
+.source-changes .file-stats { margin-top: 2px; }
+.investigation-panel { padding: 15px; }
+.investigation-panel > p { margin: 9px 0; font-size: 13px; }
+.investigation-findings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 8px; }
+.investigation-findings article { min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+.investigation-panel h4 { margin: 0 0 6px; font-size: 12px; }
+.investigation-panel article p, .investigation-panel details { font-size: 12px; margin: 6px 0; }
+.investigation-panel summary { cursor: pointer; }
+.investigation-panel article small, .investigation-panel article code { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.investigation-follow-up { margin-top: 10px; }
+.investigation-follow-up ul { margin: 0; padding-left: 18px; font-size: 12px; }
 .evidence footer { margin-top: 12px; color: var(--muted); font-size: 10px; }
 .timeline { display: grid; gap: 12px; margin: 13px 0 0; padding: 0 0 0 9px; list-style: none; }
 .timeline li { position: relative; padding-left: 10px; }

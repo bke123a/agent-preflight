@@ -5,6 +5,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from preflight.domain import ActionKind, ActionStatus, Outcome, Policy, ReleaseStatus
+from preflight.investigation.contracts import Investigation
+from preflight.live.github import GitComparison
 
 
 class DatabaseView(BaseModel):
@@ -47,6 +49,8 @@ class ObservationView(DatabaseView):
     checks: list[str]
     telemetry: dict[str, Any]
     changes: list[dict[str, Any]]
+    git_comparison: GitComparison | None
+    investigation: Investigation | None
     created_at: datetime
 
 

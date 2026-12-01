@@ -1,7 +1,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: preflight-migrate-v02
+  name: preflight-migrate-v03
   namespace: preflight
 spec:
   backoffLimit: 3
@@ -11,7 +11,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: alembic
-          image: preflight-platform:0.2.0
+          image: preflight-platform:0.3.0
           imagePullPolicy: Never
           command: ["alembic", "upgrade", "head"]
           envFrom:

@@ -4,6 +4,14 @@ Agent Preflight 是面向值班人员的灰度发布工作台。它把新旧版�
 
 ![Agent Preflight 工作台](docs/workspace.png)
 
+## v0.3 · 多 Agent 调查预览
+
+本地 Kubernetes 版新增了异常发布调查。在放量规则发现明显退化后，Worker 创建一项独立调查任务。LangGraph 先并行调度遥测 Agent 和变更 Agent，再把两者发现的信号交给历史案例 Agent。命中历史案例且新版错误率升高时，图调度遥测 Agent 复核同一窗口的新旧版错误率趋势。三个 Agent 独立运行，通过 A2A 1.0 JSON-RPC 返回带任务编号的证据。
+
+工作台展示调查摘要、历史案例引用、已补查的指标和待验证项。PostgreSQL 保存工作流检查点和调查结果。OpenTelemetry trace ID 可关联 Worker 和三个 Agent 输出的日志。预览版的历史检索使用内置演练案例、PostgreSQL 全文检索与 pgvector 上的哈希向量。Agent 使用确定性分析，启动时无需模型密钥。
+
+启动方式沿用本页的 kind 部署命令。运行 `python scripts/kind_demo.py publish v2-bad` 后，在异常发布详情查看调查证据。发布策略和人工审批继续控制实际灰度动作。
+
 ## v0.2 · Kubernetes 真实灰度
 
 结账示例在本地 kind 集群运行。Argo Rollouts 管理 10% 和 50% 灰度，Istio 分配测试请求，`monitoring` 命名空间中的 Prometheus 按 ReplicaSet 分组采集错误率、请求量和 P95 延迟。工作台自动发现暂停的发布，保留每个阶段的证据和审批记录。样本不足或指标不可用时，发布保持暂停。异常版获得审批后由 Argo 中止，审批过期时接口返回 HTTP 409。
@@ -25,6 +33,12 @@ python scripts/kind_demo.py smoke
 
 验证脚本分开检查 Argo 与 Istio 的路由配置和客户端实际收到的版本，允许 Envoy 分发路由所需的短暂时间。可用的 Git 提交注解会生成 GitHub 比较链接，示例中的超时设置来自镜像构建参数。
 
+### GitHub 变更追溯
+
+发布快照通过 Rollout 中新旧版本的 `preflight.io/git-sha` 注解比较两次构建。两边都带完整 SHA 时，工作台展示提交、关联 PR 和修改文件。签入的结账示例通过镜像的 OCI revision 标签传递构建 SHA。查看不同指标快照时，也能看到当时保存的变更证据。
+
+公开仓库可直接查询。私有仓库或需要更高 API 配额时，可在 `preflight` 命名空间提供名为 `preflight-github` 的 Secret，其中 `token` 使用具备仓库 Contents 和 Pull requests 读取权限的 GitHub 凭据。设置或轮换 Secret 后重启 Worker。每份快照最多保存 12 个提交和 50 个文件，界面会标注截断和 API 失败。构建 SHA 相同时，镜像和部署配置差异仍会出现在发布证据里。
+
 ## v0.1 · 本地回放
 
 | 场景 | 工作台中的结果 |
@@ -33,7 +47,7 @@ python scripts/kind_demo.py smoke
 | 商品目录服务正常 | 在 10% 和 50% 两个阶段分别评估，策略通过后推进到 100%。 |
 | 库存同步请求过少 | 保持当前流量。重新采样会生成一份新的证据快照。 |
 
-回放模式使用固定的指标和变更记录、真实 PostgreSQL 以及独立的沙箱执行事务。回放和本地集群均使用固定的演示审批身份。多 Agent、RAG、数据库主备切换属于后续里程碑，详见 [PRD](PRD.md)。
+回放模式使用固定的指标和变更记录、真实 PostgreSQL 以及独立的沙箱执行事务。回放和本地集群均使用固定的演示审批身份。真实历史事故入库、模型推理、完整评测和数据库主备切换属于后续里程碑，详见 [PRD](PRD.md)。
 
 ## 快速启动
 

@@ -6,6 +6,7 @@ from math import isfinite
 import httpx
 
 from preflight.domain import Cohort, Policy
+from preflight.live.github import GitComparison
 from preflight.live.kube import DependencyUnavailable
 
 
@@ -16,6 +17,7 @@ class Assessment:
     telemetry: dict
     changes: list[dict]
     unavailable: str | None = None
+    git_comparison: GitComparison | None = None
 
 
 def snapshot(stable: Cohort, canary: Cohort, **details) -> dict:

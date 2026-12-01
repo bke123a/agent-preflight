@@ -1,0 +1,160 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: knowledge
+  namespace: preflight
+spec:
+  serviceName: knowledge
+  replicas: 1
+  selector:
+    matchLabels: {app: knowledge}
+  template:
+    metadata:
+      labels: {app: knowledge}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:0.8.1-pg17
+          envFrom:
+            - secretRef: {name: preflight-database}
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "preflight", "-d", "preflight"]
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: knowledge
+  namespace: preflight
+spec:
+  selector: {app: knowledge}
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-telemetry
+  namespace: preflight
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: agent-telemetry}
+  template:
+    metadata:
+      labels: {app: agent-telemetry}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: agent
+          image: preflight-platform:0.3.0
+          imagePullPolicy: Never
+          command: ["python", "-m", "preflight.investigation.agent_server"]
+          env:
+            - {name: PREFLIGHT_AGENT_ROLE, value: telemetry}
+            - {name: PREFLIGHT_AGENT_URL, value: "http://agent-telemetry:8000/"}
+            - {name: PREFLIGHT_TRACE_CONSOLE, value: "true"}
+          readinessProbe:
+            httpGet: {path: /.well-known/agent-card.json, port: 8000}
+          resources:
+            requests: {cpu: 30m, memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-telemetry
+  namespace: preflight
+spec:
+  selector: {app: agent-telemetry}
+  ports:
+    - port: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-changes
+  namespace: preflight
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: agent-changes}
+  template:
+    metadata:
+      labels: {app: agent-changes}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: agent
+          image: preflight-platform:0.3.0
+          imagePullPolicy: Never
+          command: ["python", "-m", "preflight.investigation.agent_server"]
+          env:
+            - {name: PREFLIGHT_AGENT_ROLE, value: changes}
+            - {name: PREFLIGHT_AGENT_URL, value: "http://agent-changes:8000/"}
+            - {name: PREFLIGHT_TRACE_CONSOLE, value: "true"}
+          readinessProbe:
+            httpGet: {path: /.well-known/agent-card.json, port: 8000}
+          resources:
+            requests: {cpu: 30m, memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-changes
+  namespace: preflight
+spec:
+  selector: {app: agent-changes}
+  ports:
+    - port: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-history
+  namespace: preflight
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: agent-history}
+  template:
+    metadata:
+      labels: {app: agent-history}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: agent
+          image: preflight-platform:0.3.0
+          imagePullPolicy: Never
+          command: ["python", "-m", "preflight.investigation.agent_server"]
+          env:
+            - {name: PREFLIGHT_AGENT_ROLE, value: history}
+            - {name: PREFLIGHT_AGENT_URL, value: "http://agent-history:8000/"}
+            - {name: PREFLIGHT_TRACE_CONSOLE, value: "true"}
+            - name: PREFLIGHT_KNOWLEDGE_URL
+              valueFrom:
+                secretKeyRef: {name: preflight-database, key: PREFLIGHT_KNOWLEDGE_URL}
+          readinessProbe:
+            httpGet: {path: /.well-known/agent-card.json, port: 8000}
+          resources:
+            requests: {cpu: 30m, memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-history
+  namespace: preflight
+spec:
+  selector: {app: agent-history}
+  ports:
+    - port: 8000
