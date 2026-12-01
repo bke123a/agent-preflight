@@ -56,7 +56,13 @@ def memory():
 def test_versioned_retrieval_obeys_availability_scope_and_expiry(memory):
     source = f"checkout-{uuid4().hex}"
     service = f"service-{uuid4().hex}"
-    text = example().replace("checkout-client-timeout", source).replace("checkout-api", service)
+    dependency = f"provider-{uuid4().hex}"
+    text = (
+        example()
+        .replace("checkout-client-timeout", source)
+        .replace("checkout-api", service)
+        .replace("payment-provider", dependency)
+    )
     original = parse_document(text)
     corrected = parse_document(
         text.replace('version: "1"', 'version: "2"').replace(
@@ -78,9 +84,7 @@ def test_versioned_retrieval_obeys_availability_scope_and_expiry(memory):
     as_of = datetime(2026, 3, 1, tzinfo=UTC)
     assert memory.find(service, signals, as_of=as_of)[0]["version"] == "2"
     assert not memory.find("unrelated-service", signals, as_of=as_of)
-    shared = memory.find(
-        "unrelated-service", signals, as_of=as_of, dependencies=["payment-provider"]
-    )
+    shared = memory.find("unrelated-service", signals, as_of=as_of, dependencies=[dependency])
     assert any(hit["source"] == source for hit in shared)
     assert not memory.find(service, signals, as_of=datetime(2026, 4, 1, tzinfo=UTC))
 
