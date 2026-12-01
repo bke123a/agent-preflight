@@ -13,6 +13,7 @@
 | A07 数据库主备 | 提供 CloudNativePG 三实例同步复制参考配置。多节点切换、故障期间审批写入和计时待验证。 |
 | A08 RAG | 以九个合成案例对照全文、哈希向量和混合检索，包含六个正例和三个无匹配负例。单 Agent 与多 Agent 的大样本对照仍待补充。 |
 | A09 部署 | 通过 Alembic 迁移检查、前端构建和 Helm 校验。Helm 在独立命名空间用本地镜像和演示身份实际部署了 API、Worker、Web 和三个 Agent。 |
+| 观测 | Tempo 通过同一个 Trace ID 返回 Worker、三个远程 Agent 和知识检索的 span。Prometheus 查询返回实际采集的任务队列年龄。 |
 
 ## RAG 评测
 
