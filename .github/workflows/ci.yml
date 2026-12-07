@@ -37,6 +37,7 @@ jobs:
       - run: pytest
       - run: python -m preflight.investigation.replay_eval
       - run: alembic check
+      - run: python -m scripts.database_failover
 
   deployment:
     runs-on: ubuntu-latest
@@ -68,3 +69,33 @@ jobs:
         run: docker compose logs --no-color
       - if: always()
         run: docker compose down
+
+  rollout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PREFLIGHT_KIND_CLUSTER: preflight-ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install kind and Istio CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/preflight-bin"
+          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.27.0/kind-linux-amd64 -o "$RUNNER_TEMP/preflight-bin/kind"
+          curl -fsSL --retry 3 https://dl.k8s.io/release/v1.32.2/bin/linux/amd64/kubectl -o "$RUNNER_TEMP/preflight-bin/kubectl"
+          curl -fsSL --retry 3 https://github.com/istio/istio/releases/download/1.25.5/istio-1.25.5-linux-amd64.tar.gz | tar xz -C "$RUNNER_TEMP/preflight-bin" --strip-components=2 istio-1.25.5/bin/istioctl
+          chmod +x "$RUNNER_TEMP/preflight-bin/"*
+          echo "$RUNNER_TEMP/preflight-bin" >> "$GITHUB_PATH"
+      - run: python -u scripts/kind_demo.py up
+      - run: python -u scripts/kind_demo.py smoke --continuous
+      - if: failure()
+        run: kind export logs "$RUNNER_TEMP/preflight-kind-logs" --name "$PREFLIGHT_KIND_CLUSTER"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: preflight-kind-logs
+          path: ${{ runner.temp }}/preflight-kind-logs
+      - if: always()
+        run: kind delete cluster --name "$PREFLIGHT_KIND_CLUSTER"
