@@ -53,8 +53,11 @@ class Prometheus:
     ) -> Assessment:
         end = datetime.now(UTC).timestamp()
         pause = datetime.fromisoformat(target["paused_at"]).timestamp()
-        if end - pause < policy.minimum_observation_seconds:
-            message = f"当前阶段未达到 {policy.minimum_observation_seconds} 秒的最短观察时长。"
+        minimum_duration = policy.minimum_observation_seconds
+        if policy.consecutive_passes > 1:
+            minimum_duration = max(minimum_duration, policy.window_minutes * 60)
+        if end - pause < minimum_duration:
+            message = f"当前阶段未达到 {minimum_duration} 秒的最短观察时长。"
             empty = Cohort(requests=0, errors=0, p95_ms=0)
             telemetry = snapshot(
                 empty,
