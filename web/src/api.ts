@@ -135,6 +135,12 @@ export function can(identity: Identity | undefined, permission: string, namespac
   const scopes = ["*", namespace + "/*", namespace + "/" + service];
   return identity?.grants[permission]?.some((scope) => scopes.includes(scope)) ?? false;
 }
+export type Thresholds = Pick<Policy, "minimum_requests" | "max_error_rate" | "max_error_delta" | "max_latency_ratio">;
+export interface PolicyPreview {
+  recorded_policy: string;
+  recorded_outcome: Observation["outcome"];
+  candidate: Pick<Observation, "outcome" | "reason" | "checks">;
+}
 export interface Target { namespace: string; service: string; policy: Policy; observe_only?: boolean }
 export interface TargetCheck { name: string; status: "passed" | "pending" | "failed"; detail: string }
 export interface PolicyRevision { id: number; policy: Policy; actor: string; created_at: string }
@@ -218,6 +224,8 @@ export const api = {
       observation_id: action.observation_id, evidence_version: evidenceVersion, decision, note,
     }),
   reassess: (id: string) => request<Release>("/releases/" + id + "/reassess", {}),
+  previewPolicy: (release: string, observation: string, thresholds: Thresholds) =>
+    request<PolicyPreview>(`/releases/${release}/observations/${observation}/policy-preview`, thresholds),
   citation: (release: string, observation: string, reference: string) => request<string>(
     `/releases/${release}/observations/${observation}/citation?reference=${encodeURIComponent(reference)}`, undefined, true),
   incident: (release: string) => request<Incident | null>(`/releases/${release}/incident`),

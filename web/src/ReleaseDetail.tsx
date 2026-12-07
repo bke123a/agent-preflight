@@ -8,6 +8,7 @@ import { clock, count, dateTime, percent, statuses } from "./presentation";
 import { SourceChanges } from "./SourceChanges";
 import { InvestigationPanel } from "./Investigation";
 import { IncidentPanel } from "./Incident";
+import { PolicyPreview } from "./PolicyPreview";
 
 const ErrorChart = lazy(() => import("./Chart").then(({ ErrorChart }) => ({ default: ErrorChart })));
 
@@ -186,6 +187,7 @@ export function ReleaseDetail({
           {observation ? <>
             <div className="evidence-meta"><span><ShieldCheck size={16} /> 策略判断</span><code>{policy.version}</code></div>
             <ul className="checks">{observation.checks.map((check) => <li key={check}>{check}</li>)}</ul>
+            <PolicyPreview key={observation.id} release={release.id} observation={observation.id} policy={policy} />
             {observation.changes.map((change) => (
               <div className="change" key={change.path}>
                 <div className="evidence-meta"><span><GitPullRequest size={16} /> 版本变更</span>

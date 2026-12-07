@@ -8,6 +8,12 @@ test("approves a regression and reaches the confirmed sandbox result", async ({ 
   await expect(page.getByRole("heading", { name: "checkout-api" })).toBeVisible();
   await expect(page.getByRole("img", { name: /错误率趋势/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "异常发布调查" })).toBeVisible({ timeout: 15_000 });
+  await page.getByText("用此快照试算阈值").click();
+  await page.getByLabel("灰度版错误率上限（%）").fill("100");
+  await page.getByLabel("错误率差上限（百分点）").fill("100");
+  await page.getByLabel("P95 延迟倍数上限").fill("100");
+  await page.getByRole("button", { name: "试算", exact: true }).click();
+  await expect(page.getByText("试算结果 · 达标")).toBeVisible();
   await page.getByRole("button", { name: "批准中止" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("textbox", { name: /审批备注/ }).fill("核对支付超时和变更记录");

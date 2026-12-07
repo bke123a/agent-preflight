@@ -22,6 +22,7 @@ from preflight.live.telemetry import Prometheus
 from preflight.metrics import queue_metrics
 from preflight.models import Action, Event, Observation, Release
 from preflight.policies import active_policy, history, publish_policy
+from preflight.policy_preview import PolicyPreview, Thresholds, preview_policy
 from preflight.releases import (
     Conflict,
     Missing,
@@ -356,6 +357,20 @@ def create_app(
             action=ActionView.model_validate(action) if action else None,
             events=[EventView.model_validate(event) for event in events],
         )
+
+    @app.post("/api/v1/releases/{release_id}/observations/{observation_id}/policy-preview")
+    def observation_preview(
+        release_id: UUID,
+        observation_id: UUID,
+        thresholds: Thresholds,
+        user: Principal = Depends(principal),
+        db: Session = Depends(transaction),
+    ) -> PolicyPreview:
+        release = authorized_release(db, release_id, user, "read")
+        observation = db.get(Observation, observation_id)
+        if observation is None or observation.release_id != release.id:
+            raise Missing("找不到该发布的指标快照。")
+        return preview_policy(Policy.model_validate(release.policy), observation, thresholds)
 
     @app.get("/api/v1/releases/{release_id}/observations/{observation_id}/citation")
     def citation(
