@@ -10,10 +10,12 @@ from preflight.investigation.documents import IncidentDocument, parse_document
 from preflight.investigation.search import (
     CANDIDATE_LIMIT,
     DIMENSIONS,
+    GROUNDED_VECTOR,
     LEXICAL,
     VECTOR,
     SearchMode,
     fuse,
+    query_terms,
     tokens,
     vector,
 )
@@ -196,11 +198,11 @@ class IncidentMemory:
         scope: str = "",
         diagnostics: dict | None = None,
     ) -> list[dict]:
-        if mode not in {"lexical", "vector", "hybrid"} or not 1 <= top_k <= 10:
+        if mode not in {"lexical", "vector", "hybrid_baseline", "hybrid"} or not 1 <= top_k <= 10:
             raise ValueError("Unsupported retrieval configuration")
         if as_of is not None and as_of.utcoffset() is None:
             raise ValueError("Search cutoff must include a timezone")
-        terms = list(dict.fromkeys(tokens(" ".join(signals) + " " + query)))[:64]
+        terms = query_terms(signals, query, expand=mode == "hybrid")
         if not terms:
             return []
         params = {
@@ -215,7 +217,8 @@ class IncidentMemory:
         statements = {
             "lexical": (LEXICAL,),
             "vector": (VECTOR,),
-            "hybrid": (LEXICAL, VECTOR),
+            "hybrid_baseline": (LEXICAL, VECTOR),
+            "hybrid": (LEXICAL, GROUNDED_VECTOR),
         }[mode]
         tracer = trace.get_tracer(__name__)
         with self.sessions() as db, tracer.start_as_current_span("knowledge.retrieve") as span:
@@ -228,7 +231,7 @@ class IncidentMemory:
                             [dict(row) for row in db.execute(statement, params).mappings()]
                         )
                 except DBAPIError as error:
-                    if statement is not VECTOR or mode != "hybrid" or error.connection_invalidated:
+                    if statement is LEXICAL or mode == "vector" or error.connection_invalidated:
                         raise
                     span.set_attribute("preflight.knowledge_degraded", True)
                     if diagnostics is not None:

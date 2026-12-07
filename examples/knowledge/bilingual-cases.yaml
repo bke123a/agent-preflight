@@ -1,0 +1,100 @@
+- name: inventory pool from English
+  service: inventory-api
+  as_of: 2026-12-07T00:00:00Z
+  query: database pool exhaustion
+  expected: [eval-inventory-pool@1]
+- name: inventory pool from Chinese
+  service: inventory-api
+  as_of: 2026-12-07T00:00:00Z
+  query: 库存连接池耗尽
+  expected: [eval-inventory-pool@1]
+- name: orders throttling from English
+  service: orders-api
+  as_of: 2026-12-07T00:00:00Z
+  query: rate limit
+  expected: [eval-orders-throttle@1]
+- name: orders throttling from Chinese
+  service: orders-api
+  as_of: 2026-12-07T00:00:00Z
+  query: 订单限流
+  expected: [eval-orders-throttle@1]
+- name: schema change from English
+  service: orders-api
+  as_of: 2026-12-07T00:00:00Z
+  query: missing column
+  expected: [eval-orders-schema@1]
+- name: schema change from Chinese
+  service: orders-api
+  as_of: 2026-12-07T00:00:00Z
+  query: 数据库迁移
+  expected: [eval-orders-schema@1]
+- name: reservation from English
+  service: inventory-api
+  as_of: 2026-12-07T00:00:00Z
+  query: inventory reservation
+  expected: [eval-inventory-reservation@1]
+- name: reservation from Chinese
+  service: inventory-api
+  as_of: 2026-12-07T00:00:00Z
+  query: 库存预留
+  expected: [eval-inventory-reservation@1]
+- name: retries from Chinese
+  service: webhook-api
+  as_of: 2026-12-07T00:00:00Z
+  query: 重试风暴
+  expected: [eval-webhook-retry@1]
+- name: retries from English
+  service: webhook-api
+  as_of: 2026-12-07T00:00:00Z
+  query: retry storm
+  expected: [eval-webhook-retry@1]
+- name: billing schema from Chinese
+  service: billing-api
+  as_of: 2026-12-07T00:00:00Z
+  query: 数据库迁移
+  expected: [eval-billing-schema@1]
+- name: billing schema from English
+  service: billing-api
+  as_of: 2026-12-07T00:00:00Z
+  query: missing column
+  expected: [eval-billing-schema@1]
+- name: catalog throttling from Chinese
+  service: catalog-api
+  as_of: 2026-12-07T00:00:00Z
+  query: 请求限流
+  expected: [eval-catalog-throttle@1]
+- name: catalog throttling from English
+  service: catalog-api
+  as_of: 2026-12-07T00:00:00Z
+  query: throttling
+  expected: [eval-catalog-throttle@1]
+- name: webhook pool from Chinese
+  service: webhook-api
+  as_of: 2026-12-07T00:00:00Z
+  query: 连接池耗尽
+  expected: [eval-webhook-pool@1]
+- name: webhook pool from English
+  service: webhook-api
+  as_of: 2026-12-07T00:00:00Z
+  query: connection pool
+  expected: [eval-webhook-pool@1]
+- name: matching report before publication
+  service: inventory-api
+  as_of: 2026-11-01T00:00:00Z
+  query: inventory reservation
+  expected: []
+- name: another service with no shared dependency
+  service: unrelated-api
+  as_of: 2026-12-07T00:00:00Z
+  query: schema migration
+  expected: []
+- name: unrecognized error in known service
+  service: inventory-api
+  as_of: 2026-12-07T00:00:00Z
+  query: ERR_ZH9GQ12
+  expected: []
+- name: unrelated Chinese incident
+  service: webhook-api
+  as_of: 2026-12-07T00:00:00Z
+  query: 凭证吊销
+  expected: []

@@ -8,12 +8,24 @@ from typing import Literal
 from sqlalchemy import text
 
 DIMENSIONS = 128
-SearchMode = Literal["lexical", "vector", "hybrid"]
+SearchMode = Literal["lexical", "vector", "hybrid_baseline", "hybrid"]
 CANDIDATE_LIMIT = 30
 
 # Latin identifiers are kept whole and Chinese text contributes overlapping bigrams.
 TOKEN = re.compile(r"[a-z0-9_]+|[\u3400-\u9fff]+")
 CJK = "\u3400"
+
+# Explicit domain vocabulary keeps expansion reproducible and independent of a model.
+INCIDENT_TERMS = (
+    ("payment timeout", "payment_timeout", "支付超时"),
+    ("payment gateway", "payment-provider", "支付渠道"),
+    ("cold cache", "cache miss", "缓存冷启动", "缓存命中率"),
+    ("connection pool", "pool exhaustion", "连接池耗尽", "连接池"),
+    ("rate limit", "throttling", "请求限流", "限流"),
+    ("schema migration", "missing column", "数据库迁移", "字段不存在"),
+    ("retry storm", "重试风暴"),
+    ("inventory reservation", "库存预留"),
+)
 
 
 def tokens(value: str) -> list[str]:
@@ -24,6 +36,19 @@ def tokens(value: str) -> list[str]:
         else:
             words.append(term)
     return words
+
+
+def query_terms(signals: list[str], query: str, *, expand: bool = False) -> list[str]:
+    value = (" ".join(signals) + " " + query).casefold()
+    expanded = []
+    if expand:
+        for group in INCIDENT_TERMS:
+            if any(
+                re.search(rf"(?<![a-z0-9_]){re.escape(term)}(?![a-z0-9_])", value) for term in group
+            ):
+                expanded.extend(tokens(" ".join(group)))
+    original = list(dict.fromkeys(tokens(value)))
+    return list(dict.fromkeys([*original[:48], *expanded, *original[48:]]))[:64]
 
 
 def vector(terms: list[str]) -> str:
@@ -67,6 +92,15 @@ VECTOR = text(
     CANDIDATES.format(
         eligible=ELIGIBLE,
         match="chunk.embedding <=> CAST(:embedding AS vector) < 0.85",
+        rank="chunk.embedding <=> CAST(:embedding AS vector)",
+    )
+)
+
+GROUNDED_VECTOR = text(
+    CANDIDATES.format(
+        eligible=ELIGIBLE,
+        match="chunk.terms @@ to_tsquery('simple', :keywords) "
+        "AND chunk.embedding <=> CAST(:embedding AS vector) < 0.85",
         rank="chunk.embedding <=> CAST(:embedding AS vector)",
     )
 )
