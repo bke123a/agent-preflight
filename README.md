@@ -2,11 +2,33 @@
 
 **面向 Kubernetes 灰度发布的多 Agent 决策工作台。**
 
-新版接收部分生产流量后，值班人员需要知道故障是否集中在新版、哪些接口受影响，以及应当继续放量还是中止。Agent Preflight 用 Argo Rollouts 的修订哈希区分两版，从 Prometheus 读取同一时间窗口的指标，再由三个 Agent 调查现场遥测、GitHub 变更和历史事故。发布负责人可以复核证据、审批动作，并确认 Istio 的实际路由是否生效。
+发布负责人可以从工作台选择已登记的候选镜像发起灰度。Agent Preflight 读取 Argo Rollouts 的稳定版与灰度版修订，用 Prometheus 比较两版在同一窗口内的请求量、错误率和 P95 延迟。即使服务整体错误率低于门槛，关键接口仍可单独触发中止建议。负责人复核证据后可批准放量或中止，并在执行时间线确认 Istio 流量切换结果。
 
-[版本与镜像](https://github.com/bke123a/agent-preflight/releases/tag/v1.1.0) · [部署与接入](docs/deployment.md) · [验收与评测](docs/verification.md)
+[已发布版本与镜像](https://github.com/bke123a/agent-preflight/releases) · [部署与接入](docs/deployment.md) · [验收与评测](docs/verification.md)
 
-![Agent Preflight 回放工作台](docs/workspace.png)
+## 工作台预览
+
+下图来自当前 `main` 分支部署的本地 Kubernetes 演练。订单服务的候选版本处于 10% 灰度阶段，平台检测到指标越过阈值并等待审批。
+
+![发布总览展示稳定版与灰度版的流量比例、指标趋势和待审批动作](docs/workspace-overview.png)
+
+<details>
+<summary>查看异常发布调查</summary>
+
+调查面板分开展示待验证假设、下一步验证和 Prometheus 补查状态。可展开遥测、变更和历史案例 Agent 的证据。
+
+![异常发布调查展示分段假设、下一步验证、补查状态和可展开证据](docs/workspace-investigation.png)
+
+</details>
+
+<details>
+<summary>查看网页发起发布</summary>
+
+选择目标服务和已登记的候选镜像，核对稳定版、候选版和 Git 提交，再确认发起灰度。发布记录可打开对应的灰度评估。
+
+![发起发布页展示目标服务、当前稳定版、候选镜像和发布记录](docs/workspace-publishing.png)
+
+</details>
 
 ## 先跑一次异常演练
 
@@ -20,7 +42,7 @@ docker compose up -d --wait
 打开 `http://127.0.0.1:8080`，点击「回放场景」并选择支付超时案例。
 
 1. 在 10% 灰度阶段查看稳定版与灰度版的错误率和 P95 延迟。
-2. 展开「异常发布调查」，查看遥测、变更和历史案例 Agent 的证据与引用。
+2. 在「异常发布调查」中展开 Agent 证据，查看遥测、变更和历史案例的摘要与引用。
 3. 点击「批准中止」，在执行时间线确认模拟流量返回稳定版。随后可填写事故复盘，复核通过后进入知识库。
 
 正常商品目录案例可以演练逐阶段放量，低流量案例可以演练样本不足时保持当前阶段。Compose 回放使用内置场景和演示身份，基础流程无需模型 API Key。
@@ -29,9 +51,10 @@ docker compose up -d --wait
 
 | 环节 | 实现 |
 | --- | --- |
+| 从工作台发起发布 | 从目标允许的制品列表选择镜像。平台在提交前检查当前 Rollout 状态，更新候选镜像和 Git 注解，记录发布请求并关联后续灰度评估。 |
 | 识别并比较版本 | 读取 Argo Rollouts 的稳定和当前修订哈希，按 `namespace`、`job` 和 `rollout_hash` 区分 Prometheus 指标。服务整体达标时，关键接口仍须通过独立门槛。策略可要求多个独立观测窗口连续达标。 |
 | 并行调查与补查 | LangGraph 并行调用遥测 Agent 与变更 Agent，再依据异常信号调用历史案例 Agent。可选模型综合 GitHub 差异和现场证据生成带引用的待验证假设，并可申请一次按 HTTP 状态码或错误原因的只读补查。平台固定补查版本和时间窗口。 |
-| 沉淀事故记忆 | PostgreSQL 全文检索与 pgvector 词项哈希向量经 RRF 融合，支持中英文事故术语扩展、资料时间和共享范围过滤。事故复盘经审核入库，历史发布仍能查阅当时引用的文档版本。向量查询失败时降级到全文。 |
+| 沉淀事故记忆 | 知识库支持 Markdown 上传与预览、版本原文、检索试搜和删除，复盘可经审核入库。PostgreSQL 全文检索与 pgvector 词项哈希向量经 RRF 融合，支持中英文术语扩展、资料时间与共享范围过滤，向量查询失败时降级到全文。 |
 | 审批、执行和恢复 | 审批绑定修订、阶段和证据版本。Worker 通过任务租约、条件更新和执行回执处理重试与接管，经 Argo 执行动作后核对 Istio 路由。待审批的动作由授权人员确认，达标自动放量由版本化策略配置。 |
 
 ## 架构
