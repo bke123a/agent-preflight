@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api, can } from "./api";
 import type { Identity, KnowledgeEntry } from "./api";
 import { dateTime } from "./presentation";
@@ -17,6 +17,9 @@ export function Knowledge({ identity }: { identity?: Identity }) {
   const [selected, setSelected] = useState<KnowledgeEntry | null>(null);
   const [deleting, setDeleting] = useState<KnowledgeEntry | null>(null);
   const [scope, setScope] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [fileName, setFileName] = useState("");
+  const [reading, setReading] = useState(false);
   const [markdown, setMarkdown] = useState("");
   const [fileError, setFileError] = useState("");
   const [query, setQuery] = useState("");
@@ -38,8 +41,7 @@ export function Knowledge({ identity }: { identity?: Identity }) {
   });
   const uploaded = useMutation({
     mutationFn: ({ scope, markdown }: { scope: string; markdown: string }) => api.knowledgeUpload(scope, markdown),
-    onSuccess: ({ created }) => {
-      setNotice(created ? "报告已入库。" : "这个版本已存在。");
+    onSuccess: () => {
       setOffset(0);
       search.reset();
       void cache.invalidateQueries({ queryKey: ["knowledge"] });
@@ -59,9 +61,45 @@ export function Knowledge({ identity }: { identity?: Identity }) {
     entry.scope ? can(identity, "review", entry.scope.split("/")[0] ?? "", entry.service) :
       identity?.grants.read?.includes("*") && identity.grants.review?.includes("*")
   );
-  const fileBusy = preview.isPending || uploaded.isPending;
-  const error = targets.error || documents.error || original.error || preview.error ||
-    uploaded.error || removed.error || search.error;
+  const fileBusy = reading || preview.isPending || uploaded.isPending;
+  const error = targets.error || documents.error || original.error || removed.error || search.error;
+  const uploadError = fileError || preview.error?.message || uploaded.error?.message;
+  const fileStatus = reading ? "正在读取文件…" :
+    uploaded.isSuccess ? (uploaded.data.created ? "报告已入库。" : "这个版本已存在。") :
+    preview.isPending ? "正在校验报告…" :
+    preview.isSuccess && !uploadError ? "报告格式校验通过，可以确认入库。" :
+    markdown && !uploadError ? "文件已读取，请预览报告。" : "";
+
+  function clearFile() {
+    setFileName("");
+    setMarkdown("");
+    setFileError("");
+    preview.reset();
+    uploaded.reset();
+  }
+
+  async function readFile(file: File) {
+    clearFile();
+    setFileName(file.name);
+    setReading(true);
+    try {
+      if (file.size > 200_000) throw new Error("文件超过上传大小限制。");
+      const bytes = await file.arrayBuffer();
+      let content: string;
+      try {
+        content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        throw new Error("文件编码无法识别，请保存为 UTF-8 后重试。");
+      }
+      if (!content.trim()) throw new Error("报告内容为空，请选择有内容的 Markdown 文件。");
+      if (content.length > 50_000) throw new Error("报告超过 50,000 字符。");
+      setMarkdown(content);
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : "无法读取文件。");
+    } finally {
+      setReading(false);
+    }
+  }
 
   return <div className="knowledge-layout">
     <section className="panel audit-panel" aria-label="文档列表">
@@ -119,30 +157,35 @@ export function Knowledge({ identity }: { identity?: Identity }) {
       </label>
       {activeTarget?.writable && <div>
         <h2>上传 Markdown</h2>
-        <p className="muted">报告需包含 YAML 元数据和四个章节。每份最多 50,000 字符。</p>
-        <label>选择报告
-          <input type="file" accept=".md,.markdown,text/markdown" disabled={fileBusy}
-            onChange={async (event) => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = "";
-              preview.reset(); uploaded.reset(); setMarkdown(""); setFileError("");
-              if (!file) return;
-              try {
-                if (file.size > 200_000) throw new Error("文件超过上传大小限制。");
-                const content = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-                if (content.length > 50_000) throw new Error("报告超过 50,000 字符。");
-                setMarkdown(content);
-              } catch (error) {
-                setFileError(error instanceof Error ? error.message : "无法读取文件。");
-              }
-            }} />
-        </label>
-        {fileError && <p role="alert" className="inline-error">{fileError}</p>}
+        <p className="muted">支持 UTF-8 Markdown，需包含 YAML 元数据和四个章节。每份最多 50,000 字符。</p>
+        <input ref={fileInput} type="file" hidden aria-label="选择报告"
+          accept=".md,.markdown,text/markdown" disabled={fileBusy} onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void readFile(file);
+          }} />
+        <div className="knowledge-file">
+          <div className="knowledge-file-info">
+            {fileName ? <strong>{fileName}</strong> : <span className="muted">请选择报告文件</span>}
+            {fileStatus && <small role="status">{fileStatus}</small>}
+          </div>
+          <div className="knowledge-actions">
+            <button type="button" className="button outline" disabled={fileBusy}
+              onClick={() => fileInput.current?.click()}>{fileName ? "更换文件" : "选择文件"}</button>
+            {fileName && <button type="button" className="button outline" disabled={fileBusy}
+              onClick={clearFile}>清除</button>}
+          </div>
+        </div>
+        {uploadError && <p role="alert" className="inline-error">{uploadError}</p>}
         <div className="knowledge-actions">
           <button type="button" className="button outline" disabled={!markdown || fileBusy}
-            onClick={() => preview.mutate({ scope: activeScope, markdown })}>预览报告</button>
-          <button type="button" className="button primary" disabled={!preview.data || fileBusy}
-            onClick={() => uploaded.mutate({ scope: activeScope, markdown })}>确认入库</button>
+            onClick={() => preview.mutate({ scope: activeScope, markdown })}>
+            {preview.isPending ? "校验中…" : "预览报告"}
+          </button>
+          <button type="button" className="button primary" disabled={!preview.data || fileBusy || uploaded.isSuccess}
+            onClick={() => uploaded.mutate({ scope: activeScope, markdown })}>
+            {uploaded.isPending ? "入库中…" : "确认入库"}
+          </button>
         </div>
         {preview.data && <div>
           <h3>{preview.data.metadata.title} · v{preview.data.metadata.version}</h3>

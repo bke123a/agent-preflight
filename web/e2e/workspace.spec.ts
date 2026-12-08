@@ -14,10 +14,18 @@ test("imports, searches, and deletes a knowledge report", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "事故知识库" }).click();
   await page.getByLabel("目标服务").selectOption("沙箱环境/checkout-api");
-  await page.getByLabel("选择报告").setInputFiles({
+  const [picker] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "选择文件" }).click(),
+  ]);
+  await picker.setFiles({
     name: "incident.md", mimeType: "text/markdown", buffer: Buffer.from(report),
   });
+  await expect(page.getByText("incident.md", { exact: true })).toBeVisible();
+  await expect(page.getByText("文件已读取，请预览报告。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "确认入库" })).toBeDisabled();
   await page.getByRole("button", { name: "预览报告" }).click();
+  await expect(page.getByText("报告格式校验通过，可以确认入库。")).toBeVisible();
   await expect(page.getByRole("heading", { name: "知识库上传测试 · v1" })).toBeVisible();
   await page.getByRole("button", { name: "确认入库" }).click();
   await expect(page.getByText("报告已入库。")).toBeVisible();

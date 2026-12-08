@@ -375,6 +375,27 @@ code { font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace; font
   gap: 10px;
 }
 .knowledge-tools h2 { margin: 10px 0; }
+.knowledge-tools select, .knowledge-tools input:not([type="file"]) {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: white;
+  color: var(--ink);
+  font: inherit;
+}
+.knowledge-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.knowledge-file-info { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+.knowledge-file .knowledge-actions { margin-top: 0; }
 .knowledge-list { padding: 0; list-style: none; }
 .knowledge-list li {
   display: flex;
