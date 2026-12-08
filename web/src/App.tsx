@@ -11,8 +11,9 @@ import { dateTime } from "./presentation";
 import { ReleaseDetail, StatusBadge } from "./ReleaseDetail";
 import { Policies } from "./Policies";
 import { Knowledge } from "./Knowledge";
+import { Publishing } from "./Publishing";
 
-type View = "releases" | "approvals" | "audit" | "policies" | "knowledge";
+type View = "releases" | "approvals" | "audit" | "policies" | "knowledge" | "publishing";
 type Filter = "all" | "active" | "finished";
 const viewInfo = {
   releases: { label: "发布总览", description: "查看灰度进度、版本指标与发布决策。" },
@@ -20,6 +21,7 @@ const viewInfo = {
   audit: { label: "审计记录", description: "查看最近的发布、审批与执行记录。" },
   policies: { label: "灰度策略", description: "为各服务发布新策略版本，策略从下一次灰度开始生效。" },
   knowledge: { label: "事故知识库", description: "管理事故报告，并验证历史 Agent 能检索到哪些证据。" },
+  publishing: { label: "发起发布", description: "选择已有镜像并启动灰度。" },
 };
 const navigation = [
   { view: "releases", icon: LayoutGrid },
@@ -27,6 +29,7 @@ const navigation = [
   { view: "audit", icon: History },
   { view: "policies", icon: ShieldCheck },
   { view: "knowledge", icon: BookOpen },
+  { view: "publishing", icon: Play },
 ] as const;
 const filters = [
   ["all", "全部"], ["active", "进行中"], ["finished", "已结束"],
@@ -152,7 +155,8 @@ export function App({ signOut, incidentReviews }: { signOut?: () => Promise<void
           <div className="nav-label">工作区</div>
           <nav aria-label="工作区">
             {navigation.filter(({ view: item }) =>
-              (item !== "policies" || live) && (item !== "knowledge" || incidentReviews)
+              ((item !== "policies" && item !== "publishing") || live) &&
+              (item !== "knowledge" || incidentReviews)
             ).map(({ view: item, icon: Icon }) => (
               <button key={item} className={item === view ? "nav-item active" : "nav-item"}
                 type="button" aria-current={item === view ? "page" : undefined} onClick={() => setView(item)}>
@@ -187,7 +191,9 @@ export function App({ signOut, incidentReviews }: { signOut?: () => Promise<void
               <button className="button primary" onClick={() => setReplayOpen(true)}><Play size={15} />回放场景</button>}
           </div>
 
-          {view === "knowledge" ? <Knowledge identity={identity.data} /> :
+          {view === "publishing" ? <Publishing openRelease={(id) => {
+            setView("releases"); setFilter("all"); setSelectedId(id); refreshData();
+          }} /> : view === "knowledge" ? <Knowledge identity={identity.data} /> :
            view === "policies" ? <Policies identity={identity.data} /> : view === "audit" ? (
             <section className="panel audit-panel">
               {audit.isError && <p className="inline-error" role="alert">{errorMessage(audit.error)}</p>}

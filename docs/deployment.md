@@ -17,6 +17,7 @@ Prometheus 通过 `job`、`namespace` 和 `rollout_hash` 区分服务和版本�
 | approve | 批准或驳回当前动作 |
 | review | 复核事故案例并发布到知识库 |
 | configure | 发布新策略版本 |
+| publish | 从已登记镜像发起新的灰度 |
 
 先创建应用命名空间，再创建两个 Secret。连接串使用 `postgresql+psycopg://`，仓库中的示例密码仅用于本地环境。
 
@@ -63,6 +64,12 @@ python -m preflight.onboarding check http://127.0.0.1:8080 inventory inventory-a
 在目标里添加 `source_revisions` 开启核验。它是受信任发布流水线维护的「镜像摘要 → 完整 Git SHA」映射，需同时覆盖稳定版和候选版。应在构建成功后从制品记录生成映射，选择目标集群 Pod `containerStatuses[].imageID` 实际报告的摘要类型。不同运行时可能报告镜像配置或镜像清单摘要。Helm 会为该目标添加读取 EndpointSlice 和 Pod 的权限。
 
 评估时 Worker 核对两组就绪服务端点的运行摘要、发布注解和构建记录。通过后才读取 GitHub 差异。缺少记录、读取失败或不匹配时，工作台保留指标判断，并显示代码证据核验结果。映射的信任来源是发布流程和平台配置权限。需要签名制品时，应先由发布流程核验制品签名再写入映射。
+
+### 从工作台发起发布
+
+业务流水线先构建并推送镜像，再在目标的 `publish_images` 中登记「镜像引用 → 完整 Git SHA」。远程镜像使用 `registry/repository@sha256:<摘要>`。`imagePullPolicy: Never` 的本地演练可登记已导入节点的镜像标签。目标需允许执行，并给操作人授予该服务的 `read` 和 `publish`。Helm 会为启用此功能的目标授予 API 账号对指定 Rollout 的更新权限。处置灰度仍由独立的 `approve` 权限管理。
+
+在「发起发布」选择服务和候选镜像，核对稳定版、候选版和 Git 提交，再确认。现有灰度结束且路由归稳后，平台才接受下一次发布。平台登记发布请求，更新 Rollout 的镜像和 Git 注解，再由 Argo 按业务配置启动灰度。「发布记录」显示操作人及提交结果，发现新灰度后可以跳转到指标评估。
 
 ## 追踪与指标
 

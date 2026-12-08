@@ -8,7 +8,14 @@ metadata:
 {{- end }}
 {{- range $target := .Values.targets }}
 {{- $suffix := printf "%s/%s" $target.namespace $target.name | sha256sum | trunc 10 }}
-{{- range $role := ternary (list "read") (list "read" "execute") ($target.observe_only | default false) }}
+{{- $roles := list "read" }}
+{{- if not $target.observe_only }}
+{{- $roles = append $roles "execute" }}
+{{- if $target.publish_images }}
+{{- $roles = append $roles "publish" }}
+{{- end }}
+{{- end }}
+{{- range $role := $roles }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -38,6 +45,11 @@ rules:
     resources: ["pods"]
     verbs: ["get"]
   {{- end }}
+{{- else if eq $role "publish" }}
+  - apiGroups: ["argoproj.io"]
+    resources: ["rollouts"]
+    resourceNames: [{{ $target.name | quote }}]
+    verbs: ["patch"]
 {{- else }}
   - apiGroups: ["argoproj.io"]
     resources: ["rollouts/status"]
@@ -51,8 +63,10 @@ metadata:
   name: {{ $name }}-{{ $suffix }}-{{ $role }}
   namespace: {{ $target.namespace }}
 subjects:
+  {{- if ne $role "publish" }}
   - {kind: ServiceAccount, name: {{ $name }}-worker, namespace: {{ $.Release.Namespace }}}
-  {{- if eq $role "read" }}
+  {{- end }}
+  {{- if ne $role "execute" }}
   - {kind: ServiceAccount, name: {{ $name }}-api, namespace: {{ $.Release.Namespace }}}
   {{- end }}
 roleRef:

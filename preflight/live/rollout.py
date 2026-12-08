@@ -43,6 +43,7 @@ class Revision:
     image: str
     commit: str
     payment_timeout_ms: str = ""
+    publish_request: str = ""
 
 
 @dataclass(frozen=True)
@@ -151,6 +152,7 @@ class Argo:
             template_image(template, self.target.container),
             annotations.get("preflight.io/git-sha", ""),
             annotations.get("preflight.io/payment-timeout-ms", ""),
+            annotations.get("preflight.io/publish-request", ""),
         )
 
     def route_weight(self) -> int:
@@ -174,8 +176,9 @@ class Argo:
             raise ValueError("Unexpected Istio traffic weights")
         return canary
 
-    def read(self) -> Stage | None:
-        rollout = self.kube.get(self.target.rollout)
+    def read(self, rollout: dict | None = None) -> Stage | None:
+        if rollout is None:
+            rollout = self.kube.get(self.target.rollout)
         metadata, spec = rollout["metadata"], rollout["spec"]
         status = rollout.get("status", {})
         stable_hash = status.get("stableRS")

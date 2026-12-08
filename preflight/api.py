@@ -18,6 +18,7 @@ from preflight.investigation.memory import IncidentMemory
 from preflight.investigation.reviews import IncidentDraft, IncidentReviews
 from preflight.live.discovery import binding
 from preflight.live.kube import DependencyUnavailable, Kubernetes, TargetMissing
+from preflight.live.publishing import publish_router
 from preflight.live.targets import Rollouts, configured_targets
 from preflight.live.telemetry import Prometheus
 from preflight.metrics import queue_metrics
@@ -130,6 +131,8 @@ def create_app(
     def transaction() -> Iterator[Session]:
         with database() as db:
             yield db
+
+    app.include_router(publish_router(principal, transaction, targets))
 
     @app.exception_handler(Missing)
     async def missing(_request: Request, error: Missing) -> JSONResponse:
