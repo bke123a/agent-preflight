@@ -179,15 +179,39 @@ export interface Scenario {
 
 export type Decision = "approve" | "reject";
 
+export interface KnowledgeEntry {
+  source: string;
+  version: string;
+  title: string;
+  service: string;
+  scope: string;
+  available_at: string;
+  expires_at: string | null;
+  deleted_at: string | null;
+  deleted_by: string | null;
+}
+export interface KnowledgePreview {
+  metadata: Pick<KnowledgeEntry, "source" | "version" | "title" | "service">;
+  sections: { kind: string; body: string; start_line: number; end_line: number }[];
+}
+export interface KnowledgeHit {
+  source: string;
+  version: string;
+  title: string;
+  body: string;
+  start_line: number;
+  end_line: number;
+}
+
 let accessToken = "";
 export const setAccessToken = (token: string) => { accessToken = token; };
 
-async function request<T>(path: string, body?: object, plain = false): Promise<T> {
+async function request<T>(path: string, body?: object, plain = false, method = body === undefined ? "GET" : "POST"): Promise<T> {
   const headers = new Headers();
   if (accessToken) headers.set("Authorization", "Bearer " + accessToken);
   if (body !== undefined) headers.set("Content-Type", "application/json");
   const response = await fetch("/api/v1" + path, {
-    method: body === undefined ? "GET" : "POST", headers,
+    method, headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
@@ -197,7 +221,22 @@ async function request<T>(path: string, body?: object, plain = false): Promise<T
   return (plain ? response.text() : response.json()) as Promise<T>;
 }
 
+const knowledgePath = (source: string, version: string) =>
+  `/knowledge/documents/${encodeURIComponent(source)}/${encodeURIComponent(version)}`;
+
 export const api = {
+  knowledgeTargets: () => request<{ scope: string; writable: boolean }[]>("/knowledge/targets"),
+  knowledgeDocuments: (offset: number) => request<KnowledgeEntry[]>(`/knowledge/documents?offset=${offset}`),
+  knowledgeOriginal: (source: string, version: string) =>
+    request<{ markdown: string }>(knowledgePath(source, version)),
+  knowledgePreview: (scope: string, markdown: string) =>
+    request<KnowledgePreview>("/knowledge/preview", { scope, markdown }),
+  knowledgeUpload: (scope: string, markdown: string) =>
+    request<{ created: boolean }>("/knowledge/documents", { scope, markdown }),
+  knowledgeDelete: (source: string, version: string) =>
+    request(knowledgePath(source, version), undefined, false, "DELETE"),
+  knowledgeSearch: (scope: string, query: string) =>
+    request<KnowledgeHit[]>("/knowledge/search", { scope, query }),
   authConfig: async () => {
     const response = await fetch("/api/auth/config");
     if (!response.ok) throw new Error("无法读取登录配置。");

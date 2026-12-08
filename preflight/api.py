@@ -13,6 +13,7 @@ from preflight.auth import Authentication, Principal
 from preflight.config import Settings
 from preflight.database import connect
 from preflight.domain import Policy, ReleaseStatus
+from preflight.investigation.library import library_router
 from preflight.investigation.memory import IncidentMemory
 from preflight.investigation.reviews import IncidentDraft, IncidentReviews
 from preflight.live.discovery import binding
@@ -91,6 +92,16 @@ def create_app(
                 prometheus.close()
 
     app = FastAPI(title="Agent Preflight", version="1.0.0", lifespan=lifespan)
+    if memory:
+        knowledge_targets = {
+            f"{namespace}/{service}": list(target.dependencies)
+            for (namespace, service), target in targets.items()
+        }
+        if settings.replay_enabled:
+            knowledge_targets.update(
+                {f"沙箱环境/{item.service}": [] for item in SCENARIOS.values()}
+            )
+        app.include_router(library_router(memory, principal, knowledge_targets))
 
     def check_target(release: Release, action: Action) -> None:
         rollouts = getattr(app.state, "rollouts", None)

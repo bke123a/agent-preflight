@@ -73,6 +73,8 @@ python -m preflight.onboarding check http://127.0.0.1:8080 inventory inventory-a
 
 ## 模型与代码差异
 
+工作台的「事故知识库」支持查看报告及版本、上传 UTF-8 Markdown、预览、试搜和删除。上传报告沿用 [事故文档格式](../preflight/investigation/corpus/checkout-client-timeout.md)，其中 `service` 须和选中的目标服务一致。上传和删除使用目标的 `review` 权限，共享报告的删除需要全局 `read` 和 `review`。删除会让该范围内同一报告的所有版本退出后续检索，并记录操作人及时间。历史引用仍可读取旧版本原文。
+
 Worker 支持 OpenAI 兼容的 /chat/completions。默认 Base URL 是 https://ai.weiloo.com/v1。设置 PREFLIGHT_MODEL_NAME 启用模型，联调使用 gpt-5.6-sol。通过环境变量或 Secret 提供 WEILOO_API_KEY。本地与 Compose 可参考 [.env.example](../.env.example)，PREFLIGHT_MODEL_URL 和 PREFLIGHT_MODEL_TIMEOUT_SECONDS 可覆盖地址和超时。兼容已有的 PREFLIGHT_MODEL_TOKEN。
 
 Helm 使用 model.baseUrl、model.name、model.timeoutSeconds、model.existingSecret 和 model.secretKey。预先创建 Secret 并通过 model.existingSecret 引用。默认键为 WEILOO_API_KEY，Helm 将其只注入 Worker。

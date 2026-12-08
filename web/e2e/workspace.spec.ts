@@ -1,5 +1,39 @@
 import { expect, test } from "@playwright/test";
 
+test("imports, searches, and deletes a knowledge report", async ({ page }) => {
+  const source = `workspace-report-${Date.now()}`;
+  const query = "preflight_upload_" + Date.now();
+  const report = [
+    "---", `source: ${source}`, 'version: "1"', "service: checkout-api",
+    "title: 知识库上传测试", "available_at: 2026-01-01T00:00:00Z",
+    "signals: [canary_errors]", "---", "",
+    "## Symptoms", query, "", "## Root cause", "新版支付等待时间太短。", "",
+    "## Verification", "对比两版支付超时计数。", "",
+    "## Resolution", "恢复前一次发布的超时设置。",
+  ].join("\n");
+  await page.goto("/");
+  await page.getByRole("button", { name: "事故知识库" }).click();
+  await page.getByLabel("目标服务").selectOption("沙箱环境/checkout-api");
+  await page.getByLabel("选择报告").setInputFiles({
+    name: "incident.md", mimeType: "text/markdown", buffer: Buffer.from(report),
+  });
+  await page.getByRole("button", { name: "预览报告" }).click();
+  await expect(page.getByRole("heading", { name: "知识库上传测试 · v1" })).toBeVisible();
+  await page.getByRole("button", { name: "确认入库" }).click();
+  await expect(page.getByText("报告已入库。")).toBeVisible();
+  const row = page.getByRole("listitem").filter({ hasText: source });
+  await row.getByRole("button", { name: "查看原文" }).click();
+  await expect(page.locator("pre").filter({ hasText: `source: ${source}` })).toBeVisible();
+  await page.getByLabel("故障线索").fill(query);
+  await page.getByRole("button", { name: "试搜" }).click();
+  await expect(page.locator(".knowledge-tools form").getByText("知识库上传测试")).toBeVisible();
+  await row.getByRole("button", { name: "删除", exact: true }).click();
+  await page.getByRole("button", { name: "确认删除" }).click();
+  await expect(row.getByText(/已删除/)).toBeVisible();
+  await page.getByRole("button", { name: "试搜" }).click();
+  await expect(page.getByText("没有命中相关文档。")).toBeVisible();
+});
+
 test("approves a regression and reaches the confirmed sandbox result", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "回放场景" }).click();

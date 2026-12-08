@@ -364,3 +364,31 @@ code { font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace; font
 .incident-form input:not([type="checkbox"]), .incident-form textarea { padding: 8px; border: 1px solid #d9e0ea; border-radius: 6px; }
 .incident-form fieldset label { display: inline-block; margin-right: 12px; }
 .incident-original { overflow: auto; max-height: 24rem; white-space: pre-wrap; }
+.knowledge-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+.knowledge-tools, .knowledge-tools form, .knowledge-tools label {
+  display: grid;
+  gap: 10px;
+}
+.knowledge-tools h2 { margin: 10px 0; }
+.knowledge-list { padding: 0; list-style: none; }
+.knowledge-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid #e5e7eb;
+  overflow-wrap: anywhere;
+}
+.knowledge-layout small { display: block; margin-top: 4px; }
+.knowledge-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.knowledge-original { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 400px; overflow: auto; }
+@media (max-width: 1000px) {
+  .knowledge-layout { grid-template-columns: minmax(0, 1fr); }
+}
