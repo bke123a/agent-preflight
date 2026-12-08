@@ -93,6 +93,7 @@ export interface InvestigationFinding {
 }
 
 export interface GitComparison {
+  provenance?: { state: "verified" | "unverified" | "mismatch"; detail: string; images: Record<string, string> } | null;
   state: "ready" | "partial" | "unavailable" | "missing" | "identical";
   repository: string;
   base: string;

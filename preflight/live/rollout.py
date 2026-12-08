@@ -27,6 +27,7 @@ class ServiceTarget:
     requests_metric: str = "checkout_requests_total"
     latency_bucket_metric: str = "checkout_duration_seconds_bucket"
     model_diff_enabled: bool = False
+    source_revisions: dict[str, str] | None = None
     observe_only: bool = False
     scrape_max_age_seconds: int | None = None
     error_breakdown_metric: str | None = None

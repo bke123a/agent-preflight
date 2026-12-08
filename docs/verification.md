@@ -65,6 +65,24 @@
     python -m preflight.investigation.knowledge_cli import preflight/investigation/corpus/checkout-client-timeout.md preflight/investigation/corpus/checkout-provider-latency.md preflight/investigation/corpus/checkout-cold-cache.md preflight/investigation/corpus/catalog-dependency-latency.md
     python -m preflight.investigation.knowledge_cli evaluate examples/knowledge/retrieval-cases.yaml --top-k 2
 
+## 外部服务接入和调查对照
+
+在单独的 kind 集群接入独立 `inventory-api` 仓库，通过登记 CLI 生成目标环境配置。接入检查通过，Worker 对库存 Rollout 的状态写入授权检查返回拒绝。第一份快照记录稳定版 0/1468、灰度版 76/175，灰度继续暂停在 10%。
+
+重新部署同一个库存镜像验证了两个场景。正确的 Git 注解得到「镜像核验通过」和 GitHub 文件差异。将注解改成稳定版提交后，同一个灰度镜像触发不匹配，GitHub 差异被抑制，两次观测均判定指标退化，发布保持只读。
+
+使用当前 Weiloo 模型和 5 份预先标注的演练与合成案例，分三组发送相同候选原因和不同证据。标准答案留在评测端。命令同时统计正确诊断、证据不足时的正确保留判断、引用越界和请求耗时。
+
+| 输入证据 | 正确数 | 证据不足时正确保留判断 | 平均单次耗时 |
+| --- | ---: | ---: | ---: |
+| 现场指标和日志摘要 | 4/5 | 2/2 | 2.71 秒 |
+| 加入发布代码差异 | 5/5 | 2/2 | 2.56 秒 |
+| 再加入历史证据 | 5/5 | 2/2 | 2.25 秒 |
+
+    python -m preflight.investigation.diagnosis_eval examples/knowledge/diagnosis-cases.yaml
+
+这次新增的正确答案来自结账超时的代码证据。第三组使用冻结的历史证据片段，评估它们进入模型后的效果。真实事故语料上的端到端检索和人工定位耗时需要组织数据和参与者才能衡量。
+
 ## 交付边界
 
-OIDC 使用签名令牌和模拟 JWKS 验证，仍需接入真实组织的身份服务。模型合同使用 HTTP 替身测试，线上模型的质量、延迟与成本待实测。GitHub 证据依赖部署注解和 GitHub API，镜像摘要的签名证明仍由发布系统提供。页面通过轮询更新，断开期间的历史依据 PostgreSQL 快照和时间线恢复。
+OIDC 使用签名令牌和模拟 JWKS 验证，仍需接入真实组织的身份服务。部署使用可信构建映射时，镜像签名由发布系统负责。页面通过轮询更新，断开期间的历史依据 PostgreSQL 快照和时间线恢复。

@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -26,6 +27,7 @@ class TargetConfig(BaseModel):
     requests_metric: str = Field(default="checkout_requests_total", pattern=METRIC)
     latency_bucket_metric: str = Field(default="checkout_duration_seconds_bucket", pattern=METRIC)
     model_diff_enabled: bool = False
+    source_revisions: dict[str, str] | None = Field(default=None, max_length=100)
     observe_only: bool = False
     scrape_max_age_seconds: int | None = Field(default=None, ge=5, le=300)
     error_breakdown_metric: str | None = Field(default=None, max_length=120, pattern=METRIC)
@@ -35,6 +37,15 @@ class TargetConfig(BaseModel):
     def distinct_services(self):
         if self.canary_service == self.stable_service:
             raise ValueError("Canary and stable services must be distinct")
+        if self.source_revisions is not None and (
+            not self.repository
+            or any(
+                not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+                or not re.fullmatch(r"[0-9a-f]{40}", commit)
+                for digest, commit in self.source_revisions.items()
+            )
+        ):
+            raise ValueError("Source revisions need a repository, digests and full Git SHAs")
         return self
 
 

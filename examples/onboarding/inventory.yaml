@@ -1,0 +1,16 @@
+namespace: inventory
+name: inventory-api
+route: inventory
+stable_service: inventory-stable
+canary_service: inventory-canary
+container: inventory
+repository: bke123a/inventory-api
+metrics_job: inventory
+requests_metric: inventory_requests_total
+latency_bucket_metric: inventory_duration_seconds_bucket
+observe_only: true
+policy:
+  version: inventory-readonly-v1
+  minimum_requests: 30
+  window_minutes: 2
+  auto_promote: false
