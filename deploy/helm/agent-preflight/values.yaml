@@ -1,6 +1,6 @@
 images:
-  backend: ghcr.io/bke123a/agent-preflight/backend:1.0.0
-  web: ghcr.io/bke123a/agent-preflight/web:1.0.0
+  backend: ghcr.io/bke123a/agent-preflight/backend:1.1.0
+  web: ghcr.io/bke123a/agent-preflight/web:1.1.0
   pullPolicy: IfNotPresent
   pullSecrets: []
 

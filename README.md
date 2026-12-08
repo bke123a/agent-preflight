@@ -1,5 +1,7 @@
 # Agent Preflight
 
+[v1.1.0 发布与镜像](https://github.com/bke123a/agent-preflight/releases/tag/v1.1.0)
+
 Agent Preflight 是一个灰度发布决策工作台。新版上线先接收少量流量，工作台找到 Argo 中的稳定版和灰度版，对比同一时间窗口内的指标。新版结账失败率升高时，三个 Agent 分工调查遥测、GitHub 变更和历史事故。值班人员复核证据后可以中止灰度，再核对旧版是否收回流量。
 
 ![Agent Preflight 回放工作台示例](docs/workspace.png)

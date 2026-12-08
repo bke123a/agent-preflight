@@ -1,7 +1,7 @@
 name: agent-preflight
 
 x-backend: &backend
-  image: preflight-platform:1.0.0
+  image: preflight-platform:1.1.0
   build:
     context: .
     args:
@@ -13,7 +13,7 @@ x-backend: &backend
     OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
 
 x-agent: &agent
-  image: preflight-platform:1.0.0
+  image: preflight-platform:1.1.0
   pull_policy: never
   command: ["python", "-m", "preflight.investigation.agent_server"]
   restart: unless-stopped
@@ -125,7 +125,7 @@ services:
         condition: service_healthy
 
   web:
-    image: preflight-workspace:1.0.0
+    image: preflight-workspace:1.1.0
     build:
       context: web
     restart: unless-stopped

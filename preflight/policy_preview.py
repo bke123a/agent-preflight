@@ -1,6 +1,7 @@
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from preflight.domain import Cohort, Decision, Outcome, Policy, evaluate
+from preflight.domain import Cohort, Decision, Outcome, Policy
+from preflight.live.endpoint_gates import evaluate_window
 from preflight.models import Observation
 
 
@@ -34,7 +35,7 @@ def preview_policy(
         )
     else:
         candidate_policy = recorded.model_copy(update=thresholds.model_dump())
-        candidate = evaluate(candidate_policy, stable, canary)
+        candidate = evaluate_window(candidate_policy, stable, canary, observation.telemetry)
     return PolicyPreview(
         recorded_policy=recorded.version,
         recorded_outcome=observation.outcome,
